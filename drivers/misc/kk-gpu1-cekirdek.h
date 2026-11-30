@@ -18,6 +18,8 @@
 #ifndef KK_GPU1_BIRIM
 #include <linux/bits.h>
 #include <linux/errno.h>
+#include <linux/stdarg.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #endif
 
@@ -61,6 +63,8 @@
 #define KK_G1_GPU_ID_URUN	0x7090		/* Mali-G51 (tSIx): GPU_ID >> 16 */
 #define KK_G1_GPU_ID_R1P1	0x70901010
 
+#define KK_G1_AYR		3072	/* ayr tamponu (bir ON ~20 satir ~2.2 KB) */
+
 struct kk_gpu1_ops {
 	u32 (*mb_oku)(void *c, u32 off);
 	void (*mb_yaz)(void *c, u32 v, u32 off);
@@ -71,6 +75,7 @@ struct kk_gpu1_ops {
 	void (*us)(void *c, unsigned int n);	/* kisa bekleme (udelay) */
 	void (*ms)(void *c, unsigned int n);	/* uyku (usleep_range) */
 	void (*log)(void *c, const char *fmt, ...);
+	u64 (*ns)(void *c);		/* G68: tekduze zaman (ns); adim sureleri icin, NULL olabilir */
 };
 
 struct kk_gpu1_dur {
@@ -101,9 +106,57 @@ struct kk_gpu1 {
 	int gpu_id_gecerli;
 	int dondu;		/* S9b: durum S0'a dondu */
 	struct kk_gpu1_dur s0, s7b, s7c, s9b;
+	int sessiz;		/* G68: 1 = satirlar yalniz ayr tamponuna girer (hata/DUR'da dokulur); konsol maliyeti yok */
+	char ayr[KK_G1_AYR];	/* bu ON/OFF'un ayrintili satirlari */
+	int ayr_n;
 };
 
-#define KK_G1_LOG(g, ...) ((g)->op->log((g)->c, __VA_ARGS__))
+/* G68: log satiri once ayr tamponuna (sessiz modda yalniz oraya); satir <= 255 B */
+static void kk_g1_yaz(struct kk_gpu1 *g, const char *f, ...)
+{
+	char s[256];
+	va_list ap;
+	int n;
+
+	va_start(ap, f);
+	n = vsnprintf(s, sizeof(s), f, ap);
+	va_end(ap);
+	if (n < 0)
+		return;
+	if (n >= (int)sizeof(s))
+		n = sizeof(s) - 1;
+	if (g->ayr_n + n < KK_G1_AYR) {
+		memcpy(g->ayr + g->ayr_n, s, n);
+		g->ayr_n += n;
+		g->ayr[g->ayr_n] = 0;
+	}
+	if (!g->sessiz)
+		g->op->log(g->c, "%s", s);
+}
+
+/* sessiz moddan cik: tamponlanmis satirlari satir satir bas (hata/DUR/beklenmedik durum) */
+static void kk_g1_dok(struct kk_gpu1 *g, const char *baslik)
+{
+	char *p = g->ayr, *e;
+
+	if (!g->sessiz)
+		return;
+	g->sessiz = 0;
+	g->op->log(g->c, "kk: gpu: %s (sessiz mod: ayrintili satirlar):\n", baslik);
+	while (*p) {
+		e = strchr(p, '\n');
+		if (e)
+			*e = 0;
+		g->op->log(g->c, "kk: gpu: ayr| %s\n", p);
+		if (!e)
+			break;
+		p = e + 1;
+	}
+}
+
+static inline u64 kk_g1_t(struct kk_gpu1 *g) { return g->op->ns ? g->op->ns(g->c) : 0; }
+
+#define KK_G1_LOG(g, ...) kk_g1_yaz((g), __VA_ARGS__)
 
 static inline u32 kk_g1_r(struct kk_gpu1 *g, u32 off) { return g->op->mb_oku(g->c, off); }
 static inline void kk_g1_w(struct kk_gpu1 *g, u32 v, u32 off) { g->op->mb_yaz(g->c, v, off); }

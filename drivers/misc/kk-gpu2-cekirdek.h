@@ -24,6 +24,7 @@
 #define KK_G2_RESET_BITI	BIT(8)		/* GPU_IRQ RESET_COMPLETED (kbase RESET_COMPLETED = 1<<8) */
 #define KK_G2_RESET_MS		500		/* 4.9 RESET_TIMEOUT 500 ms */
 #define KK_G2_CRG_ADIM_N	6
+#define KK_G2_ZAMAN_N	10
 
 struct kk_g2_crg_adim {
 	u32 off, val;
@@ -59,9 +60,13 @@ struct kk_gpu2 {
 	int gpu_yaz_n;			/* bu turdaki GPU yazma sayisi (beklenen 1) */
 	int reset_tamam;
 	struct kk_gpu1_dur post;
+	u64 t[KK_G2_ZAMAN_N];		/* G68: adim zaman damgalari (ns): 0 basla,1 S0,2 ipc,3 S7b,4 S7c,5 S8,6 S9/S9c,7 S10,8 S11,9 S12 */
 };
 
-#define KK_G2_LOG(g, ...) ((g)->g.op->log((g)->g.c, __VA_ARGS__))
+/* ayrintili satir: ayr tamponuna, sessiz modda konsola basilmaz; OZET satiri her zaman basilir (G68) */
+#define KK_G2_LOG(g, ...) kk_g1_yaz(&(g)->g, __VA_ARGS__)
+#define KK_G2_OZET(g, ...) ((g)->g.op->log((g)->g.c, __VA_ARGS__))
+#define KK_G2_US(g, a, b) ((unsigned long long)(((g)->t[b] - (g)->t[a]) / 1000))
 
 static inline void kk_g2_basla(struct kk_gpu2 *g)
 {
@@ -81,6 +86,9 @@ static inline void kk_g2_basla(struct kk_gpu2 *g)
 	g->crg_n = 0;
 	g->gpu_yaz_n = 0;
 	g->reset_tamam = 0;
+	b->ayr_n = 0;
+	b->ayr[0] = 0;
+	memset(g->t, 0, sizeof(g->t));
 }
 
 static void kk_g2_dur(struct kk_gpu2 *g, int rc, const char *neden)
@@ -89,6 +97,7 @@ static void kk_g2_dur(struct kk_gpu2 *g, int rc, const char *neden)
 	g->dur_neden = neden;
 	g->g.rc = rc;
 	g->g.neden = neden;
+	kk_g1_dok(&g->g, "DUR");	/* sessiz moddaysa bu ON'un ayrintili satirlari simdi dokulur */
 	KK_G2_LOG(g, "kk: gpu2: DUR: %s (rc=%d); tekrar yok\n", neden, rc);
 }
 
@@ -149,6 +158,8 @@ static int kk_g2_ipc_kapat(struct kk_gpu2 *g)
 		b->dondu = kk_g1_ayni(&b->s0, &b->s9b);
 		kk_g1_durum_yaz(b, "S9b kapatma sonrasi", &b->s9b);
 		KK_G2_LOG(g, "kk: gpu2: S9b: S0'a %s\n", b->dondu ? "dondu" : "DONMEDI");
+		if (!b->dondu)
+			kk_g1_dok(b, "S9b DONMEDI");
 	}
 	return r;
 }
@@ -157,16 +168,23 @@ static int kk_g2_ipc_kapat(struct kk_gpu2 *g)
 static int kk_g2_kapat(struct kk_gpu2 *g)
 {
 	int r;
+	u64 t0;
 
 	if (!g->acik) {
-		KK_G2_LOG(g, "kk: gpu2: OFF#%u: acik degil, islem yok\n", g->sira);
+		KK_G2_OZET(g, "kk: gpu2: OFF#%u: acik degil, islem yok\n", g->sira);
 		return 0;
 	}
+	g->g.sessiz = g->sira > 1;	/* G68: ON#1/OFF#1 ayrintili, sonrakiler tek ozet satiri */
+	g->g.ayr_n = 0;
+	g->g.ayr[0] = 0;
+	t0 = kk_g1_t(&g->g);
 	KK_G2_LOG(g, "kk: gpu2: OFF#%u basla\n", g->sira);
 	r = kk_g2_ipc_kapat(g);
 	if (r)
 		kk_g2_dur(g, r, "IPC disable ack yok/hatali");
 	KK_G2_LOG(g, "kk: gpu2: OFF#%u bitti rc=%d\n", g->sira, r);
+	KK_G2_OZET(g, "kk: gpu2: OFF#%u ozet rc=%d us=%llu dondu=%d sessiz=%d\n", g->sira, r,
+		   (unsigned long long)((kk_g1_t(&g->g) - t0) / 1000), g->g.dondu, g->g.sessiz);
 	return 0;
 }
 
@@ -183,6 +201,8 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 	}
 	g->sira++;
 	kk_g2_basla(g);
+	g->g.sessiz = g->sira > 1;	/* G68: ON#1 ayrintili; ON#2+ tek ozet satiri (hata/DUR'da ayrintilar dokulur) */
+	g->t[0] = kk_g1_t(b);
 	KK_G2_LOG(g, "kk: gpu2: ON#%u basla\n", g->sira);
 	/* S0 */
 	r = kk_g1_durum_oku(b, &b->s0);
@@ -191,6 +211,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		return r;
 	}
 	kk_g1_durum_yaz(b, "S0 baslangic", &b->s0);
+	g->t[1] = kk_g1_t(b);
 	if (kk_g1_guclu(&b->s0)) {
 		kk_g2_dur(g, -EBUSY, "S0 zaten guclu (beklenmedik); IPC/CRG yazmasi yok");
 		return -EBUSY;
@@ -205,6 +226,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		kk_g2_dur(g, r, r == -ETIMEDOUT ? "ack yok" : "ack hatali");
 		goto kapat;
 	}
+	g->t[2] = kk_g1_t(b);
 	/* S7b: <= 50 ms */
 	for (t = 0; t < 50; t++) {
 		if (!kk_g1_durum_oku(b, &b->s7b) && kk_g1_guclu(&b->s7b))
@@ -212,6 +234,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		b->op->ms(b->c, 1);
 	}
 	kk_g1_durum_yaz(b, "S7b ack sonrasi", &b->s7b);
+	g->t[3] = kk_g1_t(b);
 	if (!kk_g1_guclu(&b->s7b)) {
 		r = -EIO;
 		kk_g2_dur(g, r, "S7b beklenmedik (saat/izolasyon/reset guclu degil)");
@@ -225,6 +248,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		goto kapat;
 	}
 	kk_g1_durum_yaz(b, "S7c son durum", &b->s7c);
+	g->t[4] = kk_g1_t(b);
 	r = kk_g1_gpu_id(b);
 	if (r) {
 		kk_g2_dur(g, r, "GPU_ID okunamadi");
@@ -236,6 +260,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		kk_g2_dur(g, r, "GPU_ID beklenmedik urun");
 		goto kapat;
 	}
+	g->t[5] = kk_g1_t(b);
 	/* S9: reset'ten ONCE RAWSTAT (yalniz gunluk: bit8 onceden kilitliyse S11 tek basina kanit degildir) */
 	v = 0;
 	if (!kk_g2_gpu_oku(g, KK_G2_GPU_RAWSTAT, &v))
@@ -247,6 +272,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		goto kapat;
 	}
 	KK_G2_LOG(g, "kk: gpu2: S9c GPU+0x%02x <- 0x%08x (RESET_COMPLETED temizlendi, reset oncesi)\n", KK_G2_GPU_INT_CLEAR, KK_G2_RESET_BITI);
+	g->t[6] = kk_g1_t(b);
 	/* S10: reset_toplevel CRG dizisi (4.9 sira/deger; her yazma kapi + sira denetimli) */
 	for (t = 0; t < KK_G2_CRG_ADIM_N; t++) {
 		r = kk_g2_crg_yaz(g, kk_g2_crg_dizi[t].off, kk_g2_crg_dizi[t].val);
@@ -258,6 +284,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		if (kk_g2_crg_dizi[t].sonra_us)
 			b->op->us(b->c, kk_g2_crg_dizi[t].sonra_us);
 	}
+	g->t[7] = kk_g1_t(b);
 	/* S11: RESET_COMPLETED (4.9 do_reset: reset'ten SONRA beklenir; bit RAWSTAT'ta kilitli kalir), <= 500 ms, tekrar yok */
 	for (t = 0; t < KK_G2_RESET_MS; t++) {
 		v = 0;
@@ -275,6 +302,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 		kk_g2_dur(g, r, "RESET_COMPLETED yok (500 ms)");
 		goto kapat;
 	}
+	g->t[8] = kk_g1_t(b);
 	g->reset_tamam = 1;
 	KK_G2_LOG(g, "kk: gpu2: S11 RESET_COMPLETED goruldu (RAWSTAT=0x%08x, %d ms)\n", v, t);
 	/* S12: son durum (taze okuma; kapi): saat b3-5=1, reset b2-4=0, iso b5=0 */
@@ -287,7 +315,12 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 	}
 	b->kapi = 0;
 	g->acik = 1;
-	KK_G2_LOG(g, "kk: gpu2: ON#%u tamam crg_n=%d gpu_oku_n=%d crg_ihlal=%d gpu_ihlal=%d gpu_yaz_n=%d\n", g->sira, g->crg_n, g->gpu_oku_n, g->crg_ihlal, g->gpu_ihlal, g->gpu_yaz_n);
+	g->t[9] = kk_g1_t(b);
+	/* G68: tek ozet satiri (her ON'da basilir; adim sureleri us): ipc = S0+IPC ack, s7b/s7c/s8/s9(RAWSTAT+S9c)/s10(CRG)/s11(RESET_COMPLETED)/s12 */
+	KK_G2_OZET(g, "kk: gpu2: ON#%u tamam us=%llu s0=%llu ipc=%llu s7b=%llu s7c=%llu s8=%llu s9=%llu s10=%llu s11=%llu s12=%llu crg_n=%d gpu_oku_n=%d crg_ihlal=%d gpu_ihlal=%d gpu_yaz_n=%d sessiz=%d\n",
+		   g->sira, KK_G2_US(g, 0, 9), KK_G2_US(g, 0, 1), KK_G2_US(g, 1, 2), KK_G2_US(g, 2, 3), KK_G2_US(g, 3, 4),
+		   KK_G2_US(g, 4, 5), KK_G2_US(g, 5, 6), KK_G2_US(g, 6, 7), KK_G2_US(g, 7, 8), KK_G2_US(g, 8, 9),
+		   g->crg_n, g->gpu_oku_n, g->crg_ihlal, g->gpu_ihlal, g->gpu_yaz_n, g->g.sessiz);
 	return 0;
 kapat:
 	kk_g2_ipc_kapat(g);

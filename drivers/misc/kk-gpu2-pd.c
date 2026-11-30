@@ -8,6 +8,8 @@
  *
  * Varsayilan KILITLI: sysfs "etkin"e 1 yazilmadan power_on donanima dokunmadan -EAGAIN doner (Panfrost probe'u
  * ertelenir; "echo e82c0000.gpu > /sys/bus/platform/drivers_probe" ile yeniden denenir). Etkinlestirme tek yonludur.
+ * G68: ON#1/OFF#1 ayrintili satirlar; ON#2+/OFF#2+ konsola yalniz tek ozet satiri (adim sureleri us, ktime); hata/DUR'da ayrintilar dokulur
+ * (konsol/fbcon redraw maliyeti: G3 ON#6 zaman asimi). Bekleme degerleri/yazma dizisi/denetimler degismedi.
  * DUR (ack yok/hatali, durum, GPU_ID, RESET_COMPLETED) sonrasi power_on yeniden baslatmaya kadar reddedilir.
  *
  * Yazma kapsami (yalniz): mailbox-14 yazmaclari ve CRG'ye 6 yazma (kk_g2_crg_dizi: 0x34,0xF0,0x84,0x88,0xF0,0x30; sira/deger
@@ -18,6 +20,7 @@
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -150,6 +153,7 @@ static int s_pm_oku(void *c, u32 off, u32 *v)
 /* ---------------- ortak ops ---------------- */
 static void g_us(void *c, unsigned int n) { udelay(n); }
 static void g_ms(void *c, unsigned int n) { usleep_range(n * 1000, n * 1000 + 500); }
+static u64 g_ns(void *c) { return ktime_get_ns(); }
 
 static void g_log(void *c, const char *fmt, ...)
 {
@@ -174,12 +178,12 @@ static void g_log(void *c, const char *fmt, ...)
 
 static const struct kk_gpu1_ops kk_g2_gercek1 = {
 	.mb_oku = g_mb_oku, .mb_yaz = g_mb_yaz, .crg_oku = g_crg_oku, .pm_oku = g_pm_oku, .pm_yaz = g_pm_yaz,
-	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log,
+	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log, .ns = g_ns,
 };
 static const struct kk_gpu2_ops kk_g2_gercek2 = { .crg_yaz = g_crg_yaz, .gpu_oku = g_gpu_oku, .gpu_yaz = g_gpu_yaz };
 static const struct kk_gpu1_ops kk_g2_sahte1 = {
 	.mb_oku = s_mb_oku, .mb_yaz = s_mb_yaz, .crg_oku = s_crg_oku, .pm_oku = s_pm_oku, .pm_yaz = g_pm_yaz,
-	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log,
+	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log, .ns = g_ns,
 };
 static const struct kk_gpu2_ops kk_g2_sahte2 = { .crg_yaz = s_crg_yaz, .gpu_oku = g_gpu_oku, .gpu_yaz = g_gpu_yaz };
 

@@ -21,6 +21,7 @@
 #include "panfrost_gpu.h"
 #include "panfrost_mmu.h"
 #include "panfrost_dump.h"
+#include "panfrost_kk.h"
 
 #define JOB_TIMEOUT_MS 500
 
@@ -381,6 +382,10 @@ static struct dma_fence *panfrost_job_run(struct drm_sched_job *sched_job)
 	if (unlikely(job->base.s_fence->finished.error))
 		return NULL;
 
+	/* GPU-2: DUR sonrasi donanima is verilmez */
+	if (panfrost_kk_dur_aktif(pfdev))
+		return ERR_PTR(-ENODEV);
+
 	/* Nothing to execute: can happen if the job has finished while
 	 * we were resetting the GPU.
 	 */
@@ -627,6 +632,48 @@ static u32 panfrost_active_slots(struct panfrost_device *pfdev,
 	return js_state & *js_state_mask;
 }
 
+/*
+ * GPU-2 (kk_dur): reset yok, tekrar yok. Ilk olayda kesmeler maskelenir ve GPU kapatilir (panfrost_kk_dur);
+ * bekleyen isler hata ile bitirilir, zamanlayici yeniden baslatilir (yeni is verilemez). Sonraki cagrilar
+ * donanim yazmacina dokunmaz (GPU guc alani kapali olabilir).
+ */
+static void panfrost_reset_kk_dur(struct panfrost_device *pfdev, struct drm_sched_job *bad)
+{
+	struct panfrost_job *iptal[NUM_JOB_SLOTS * 2] = { };
+	unsigned int i, j, n = 0;
+
+	for (i = 0; i < NUM_JOB_SLOTS; i++)
+		drm_sched_stop(&pfdev->js->queue[i].sched, bad);
+
+	if (panfrost_kk_dur(pfdev, bad ? "is zaman asimi" : "is/GPU hatasi", true))
+		synchronize_irq(pfdev->js->irq);
+
+	spin_lock(&pfdev->js->job_lock);
+	for (i = 0; i < NUM_JOB_SLOTS; i++) {
+		for (j = 0; j < ARRAY_SIZE(pfdev->jobs[0]) && pfdev->jobs[i][j]; j++) {
+			if (pfdev->jobs[i][j]->is_profiled)
+				panfrost_cycle_counter_put(pfdev->jobs[i][j]->pfdev);
+			pm_runtime_put_noidle(pfdev->dev);
+			panfrost_devfreq_record_idle(&pfdev->pfdevfreq);
+			iptal[n++] = pfdev->jobs[i][j];
+		}
+	}
+	memset(pfdev->jobs, 0, sizeof(pfdev->jobs));
+	spin_unlock(&pfdev->js->job_lock);
+
+	/* fence kilidi job_lock: kilit disinda sonlandir */
+	for (i = 0; i < n; i++) {
+		if (iptal[i]->done_fence && !dma_fence_is_signaled(iptal[i]->done_fence)) {
+			dma_fence_set_error(iptal[i]->done_fence, -ECANCELED);
+			dma_fence_signal(iptal[i]->done_fence);
+		}
+	}
+
+	atomic_set(&pfdev->reset.pending, 0);
+	for (i = 0; i < NUM_JOB_SLOTS; i++)
+		drm_sched_start(&pfdev->js->queue[i].sched);
+}
+
 static void
 panfrost_reset(struct panfrost_device *pfdev,
 	       struct drm_sched_job *bad)
@@ -638,6 +685,11 @@ panfrost_reset(struct panfrost_device *pfdev,
 
 	if (!atomic_read(&pfdev->reset.pending))
 		return;
+
+	if (pfdev->comp->kk_dur) {
+		panfrost_reset_kk_dur(pfdev, bad);
+		return;
+	}
 
 	/* Stop the schedulers.
 	 *
@@ -744,6 +796,13 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
 	struct panfrost_device *pfdev = job->pfdev;
 	int js = panfrost_job_get_slot(job);
 
+	/* GPU-2: DUR sonrasi GPU yazmaclarina dokunulmaz (guc alani kapali olabilir) */
+	if (panfrost_kk_dur_aktif(pfdev)) {
+		atomic_set(&pfdev->reset.pending, 1);
+		panfrost_reset(pfdev, sched_job);
+		return DRM_GPU_SCHED_STAT_NOMINAL;
+	}
+
 	/*
 	 * If the GPU managed to complete this jobs fence, the timeout is
 	 * spurious. Bail out.
@@ -804,7 +863,8 @@ static irqreturn_t panfrost_job_irq_handler_thread(int irq, void *data)
 	panfrost_job_handle_irqs(pfdev);
 
 	/* Enable interrupts only if we're not about to get suspended */
-	if (!test_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended))
+	if (!test_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended) &&
+	    !panfrost_kk_dur_aktif(pfdev))
 		job_write(pfdev, JOB_INT_MASK,
 			  GENMASK(16 + NUM_JOB_SLOTS - 1, 16) |
 			  GENMASK(NUM_JOB_SLOTS - 1, 0));

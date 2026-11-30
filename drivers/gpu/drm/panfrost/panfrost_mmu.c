@@ -22,6 +22,7 @@
 #include "panfrost_gem.h"
 #include "panfrost_features.h"
 #include "panfrost_regs.h"
+#include "panfrost_kk.h"
 
 #define mmu_write(dev, reg, data) writel(data, dev->iomem + reg)
 #define mmu_read(dev, reg) readl(dev->iomem + reg)
@@ -745,6 +746,9 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
 			/* Disable the MMU to kill jobs on this AS. */
 			panfrost_mmu_disable(pfdev, as);
 			spin_unlock(&pfdev->as_lock);
+
+			/* GPU-2: MMU hatasi -> kapat, tekrar yok */
+			panfrost_kk_dur(pfdev, "MMU terminal hatasi", true);
 		}
 
 		status &= ~mask;
@@ -755,7 +759,8 @@ static irqreturn_t panfrost_mmu_irq_handler_thread(int irq, void *data)
 	}
 
 	/* Enable interrupts only if we're not about to get suspended */
-	if (!test_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended)) {
+	if (!test_bit(PANFROST_COMP_BIT_MMU, pfdev->is_suspended) &&
+	    !panfrost_kk_dur_aktif(pfdev)) {
 		spin_lock(&pfdev->as_lock);
 		mmu_write(pfdev, MMU_INT_MASK, ~pfdev->as_faulty_mask);
 		spin_unlock(&pfdev->as_lock);

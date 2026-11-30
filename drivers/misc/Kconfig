@@ -629,6 +629,17 @@ config KK_GPU1
 	  status read-only, reads GPU_ID once, then sends the disable IPC. No CRG,
 	  PMCTRL, PMIC or GPU register writes. Passive until the trigger is written.
 
+config KK_GPU2_PD
+	bool "Kara Kutu: Mali-G51 power domain provider (GPU-2, default locked)"
+	depends on OF && PM && MFD_SYSCON
+	select PM_GENERIC_DOMAINS
+	help
+	  Kara Kutu (G66, GPU-2): generic power domain for the Mali-G51. power_on
+	  sends the 4.9 g3d regulator enable IPC (LPM3 mailbox-14), reads GPU_ID,
+	  runs the 4.9 reset_toplevel CRG sequence (six fixed writes) and waits for
+	  RESET_COMPLETED; power_off sends the disable IPC. Locked until a sysfs
+	  trigger is written; any failure latches a stop and powers off, no retry.
+
 config KK_I2C6_KAPI
 	bool "Kara Kutu: Kirin 710 i2c6 gate (read-only CRG/pinmux check)"
 	depends on OF && OF_IRQ && I2C_DESIGNWARE_PLATFORM

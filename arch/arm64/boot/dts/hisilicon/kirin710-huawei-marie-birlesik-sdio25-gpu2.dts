@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Kara Kutu G66 GPU-2 (yalniz sinama varyanti): gunluk imaj 5 DT'si (birlesik-sdio25) + Mali-G51 guc alani saglayicisi
+ * (kk-gpu2-pd) + Panfrost "mali" dugumu. Gunluk DTS degismez; kk-gpu1 dugumu bu varyantta YOK (ayni IPC kanalini
+ * iki surucu kullanmaz).
+ *
+ * mali@e82c0000: reg/IRQ 4.9 DT'si ile ayni (JOB SPI 258, MMU 259, GPU 260, level-high; 4.9 adlari "JOB","MMU","GPU",
+ * Panfrost kucuk harf ister). Saat yer tutucu fixed-clock 400 MHz (set_rate yok; LPM3 hakem sonucu pmctrl2dc[23:16]=0x19
+ * = 25 x 16 MHz). OPP/devfreq, regulator, dma-coherent, system-coherency yok.
+ * kk-gpu2-pd: ipc-adres IPC blogu (kk-sensor-okuma ile paylasilir, kaynak istegi yok); crg-adres CRG (reset_toplevel
+ * yazmalari); gpu-adres GPU_ID/RAWSTAT okumalari icin tek harita (kaynak istegi yok).
+ */
+#include "kirin710-huawei-marie-birlesik-sdio25.dts"
+
+/ {
+	clocks {
+		kk_g3d_clk: clk-kk-g3d {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <400000000>;
+			clock-output-names = "kk_g3d_yer_tutucu";
+		};
+	};
+
+	kk_g3d_pd: kk-gpu2-pd {
+		compatible = "karakutu,kirin710-gpu2-pd";
+		#power-domain-cells = <0>;
+		karakutu,pmctrl = <&pmctrl>;
+		karakutu,ipc-adres = <0xe896b000 0x1000>;
+		karakutu,crg-adres = <0xfff35000 0x1000>;
+		karakutu,gpu-adres = <0xe82c0000 0x1000>;
+		karakutu,ipc-unlock = <0x1acce551>;
+	};
+};
+
+&{/soc} {
+	gpu: gpu@e82c0000 {
+		compatible = "karakutu,kirin710-mali", "arm,mali-bifrost";
+		reg = <0x0 0xe82c0000 0x0 0x4000>;
+		interrupts = <GIC_SPI 258 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 259 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 260 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "job", "mmu", "gpu";
+		clocks = <&kk_g3d_clk>;
+		power-domains = <&kk_g3d_pd>;
+	};
+};

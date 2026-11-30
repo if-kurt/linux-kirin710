@@ -10,6 +10,7 @@
 #include <linux/regulator/consumer.h>
 
 #include "panfrost_device.h"
+#include "panfrost_kk.h"
 #include "panfrost_devfreq.h"
 #include "panfrost_features.h"
 #include "panfrost_issues.h"
@@ -201,6 +202,7 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 {
 	int err;
 
+	panfrost_kk_init(pfdev);
 	mutex_init(&pfdev->sched_lock);
 	INIT_LIST_HEAD(&pfdev->scheduled_jobs);
 	INIT_LIST_HEAD(&pfdev->as_lru_list);
@@ -283,6 +285,7 @@ out_clk:
 
 void panfrost_device_fini(struct panfrost_device *pfdev)
 {
+	panfrost_kk_fini(pfdev);
 	panfrost_perfcnt_fini(pfdev);
 	panfrost_job_fini(pfdev);
 	panfrost_mmu_fini(pfdev);
@@ -407,6 +410,10 @@ static int panfrost_device_runtime_resume(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 
+	/* GPU-2: DUR sonrasi yeniden guc acilmaz (guc alani zaten kapali/kapaniyor) */
+	if (panfrost_kk_dur_aktif(pfdev))
+		return -EIO;
+
 	panfrost_device_reset(pfdev);
 	panfrost_devfreq_resume(pfdev);
 
@@ -417,7 +424,7 @@ static int panfrost_device_runtime_suspend(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 
-	if (!panfrost_job_is_idle(pfdev))
+	if (!panfrost_kk_dur_aktif(pfdev) && !panfrost_job_is_idle(pfdev))
 		return -EBUSY;
 
 	panfrost_devfreq_suspend(pfdev);

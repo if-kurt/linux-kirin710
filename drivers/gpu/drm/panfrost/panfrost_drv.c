@@ -20,6 +20,7 @@
 #include "panfrost_job.h"
 #include "panfrost_gpu.h"
 #include "panfrost_perfcnt.h"
+#include "panfrost_kk.h"
 
 static bool unstable_ioctls;
 module_param_unsafe(unstable_ioctls, bool, 0600);
@@ -241,6 +242,9 @@ static int panfrost_ioctl_submit(struct drm_device *dev, void *data,
 	struct drm_syncobj *sync_out = NULL;
 	struct panfrost_job *job;
 	int ret = 0, slot;
+
+	if (panfrost_kk_dur_aktif(pfdev))
+		return -ENODEV;
 
 	if (!args->jc)
 		return -EINVAL;
@@ -738,6 +742,17 @@ static const struct panfrost_compatible default_data = {
 	.pm_domain_names = NULL,
 };
 
+/*
+ * Karakutu Kirin 710 (Mali-G51): guc ve reset guc alani sagliyicisinda (kk-gpu2-pd); regulator, OPP/devfreq,
+ * koherans ve saat ayari yok; ilk hatada kapat ve tekrar deneme (kk_dur).
+ */
+static const struct panfrost_compatible karakutu_kirin710_data = {
+	.num_supplies = 0,
+	.num_pm_domains = 1,
+	.vendor_quirk = panfrost_gpu_kk_quirk,
+	.kk_dur = true,
+};
+
 static const struct panfrost_compatible amlogic_data = {
 	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
 	.supply_names = default_supplies,
@@ -801,6 +816,8 @@ static const struct panfrost_compatible mediatek_mt8192_data = {
 
 static const struct of_device_id dt_match[] = {
 	/* Set first to probe before the generic compatibles */
+	{ .compatible = "karakutu,kirin710-mali",
+	  .data = &karakutu_kirin710_data, },
 	{ .compatible = "amlogic,meson-gxm-mali",
 	  .data = &amlogic_data, },
 	{ .compatible = "amlogic,meson-g12a-mali",

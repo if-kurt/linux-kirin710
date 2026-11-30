@@ -95,6 +95,9 @@ struct panfrost_compatible {
 
 	/* Allowed PM features */
 	u8 pm_features;
+
+	/* Karakutu GPU-2: ilk hatada kapat ve tekrar deneme (panfrost_kk.h) */
+	bool kk_dur;
 };
 
 struct panfrost_device {
@@ -139,6 +142,9 @@ struct panfrost_device {
 		struct work_struct work;
 		atomic_t pending;
 	} reset;
+
+	atomic_t kk_dur;
+	struct work_struct kk_dur_work;
 
 	struct mutex shrinker_lock;
 	struct list_head shrinker_list;

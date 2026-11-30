@@ -11,6 +11,7 @@ obj-$(CONFIG_AD525X_DPOT_SPI)	+= ad525x_dpot-spi.o
 obj-$(CONFIG_ATMEL_SSC)		+= atmel-ssc.o
 obj-$(CONFIG_KK_SENSOR_OKUMA)	+= kk-sensor-okuma.o
 obj-$(CONFIG_KK_GPU1)		+= kk-gpu1.o
+obj-$(CONFIG_KK_GPU2_PD)	+= kk-gpu2-pd.o
 obj-$(CONFIG_KK_I2C6_KAPI)	+= kk-i2c6-kapi.o
 obj-$(CONFIG_KK_HI6523_OKU)	+= kk-hi6523-oku.o
 obj-$(CONFIG_KK_SARJ_SAHTE)	+= kk-sarj-sahte.o

@@ -18,6 +18,7 @@
 #include "panfrost_gpu.h"
 #include "panfrost_perfcnt.h"
 #include "panfrost_regs.h"
+#include "panfrost_kk.h"
 
 static irqreturn_t panfrost_gpu_irq_handler(int irq, void *data)
 {
@@ -44,6 +45,7 @@ static irqreturn_t panfrost_gpu_irq_handler(int irq, void *data)
 			dev_warn(pfdev->dev, "There were multiple GPU faults - some have not been reported\n");
 
 		gpu_write(pfdev, GPU_INT_MASK, 0);
+		panfrost_kk_dur(pfdev, "GPU hatasi", true);
 	}
 
 	if (state & GPU_IRQ_PERFCNT_SAMPLE_COMPLETED)
@@ -63,6 +65,24 @@ int panfrost_gpu_soft_reset(struct panfrost_device *pfdev)
 	u32 val;
 
 	gpu_write(pfdev, GPU_INT_MASK, 0);
+
+	if (pfdev->comp->kk_dur) {
+		/*
+		 * Karakutu: reset komutu yok. Guc alani power_on'u (genpd) 4.9 harici CRG reset dizisini yapti ve
+		 * RESET_COMPLETED'in RAWSTAT'ta kilitli kaldigini dogruladi; burada yalniz tuketilir, tekrar yok.
+		 */
+		if (panfrost_kk_dur_aktif(pfdev))
+			return -EIO;
+		val = gpu_read(pfdev, GPU_INT_RAWSTAT);
+		if (!(val & GPU_IRQ_RESET_COMPLETED)) {
+			panfrost_kk_dur(pfdev, "RESET_COMPLETED kilitli degil", false);
+			return -EIO;
+		}
+		clear_bit(PANFROST_COMP_BIT_GPU, pfdev->is_suspended);
+		ret = 0;
+		goto kk_tamam;
+	}
+
 	gpu_write(pfdev, GPU_INT_CLEAR, GPU_IRQ_RESET_COMPLETED);
 
 	clear_bit(PANFROST_COMP_BIT_GPU, pfdev->is_suspended);
@@ -83,6 +103,7 @@ int panfrost_gpu_soft_reset(struct panfrost_device *pfdev)
 		}
 	}
 
+kk_tamam:
 	gpu_write(pfdev, GPU_INT_CLEAR, GPU_IRQ_MASK_ALL);
 
 	/* Only enable the interrupts we care about */
@@ -99,6 +120,16 @@ int panfrost_gpu_soft_reset(struct panfrost_device *pfdev)
 		atomic_set(&pfdev->cycle_counter.use_count, 0);
 
 	return 0;
+}
+
+void panfrost_gpu_kk_quirk(struct panfrost_device *pfdev)
+{
+	/*
+	 * Karakutu Kirin 710 Mali-G51: 4.9 kbase'in her reset'ten sonra yazdigi iki deger
+	 * (mali_kbase_pm_driver.c:1494-1495, KBASE_PWR_KEY_VALUE / KBASE_PWR_OVERRIDE_VALUE).
+	 */
+	gpu_write(pfdev, GPU_PWR_KEY, GPU_PWR_KEY_UNLOCK);
+	gpu_write(pfdev, GPU_PWR_OVERRIDE1, 0xc4b00960);
 }
 
 void panfrost_gpu_amlogic_quirk(struct panfrost_device *pfdev)

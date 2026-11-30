@@ -65,6 +65,7 @@ static int g_pm_oku(void *c, u32 off, u32 *v) { return regmap_read(((struct kk_g
 static int g_pm_yaz(void *c, u32 off, u32 v) { return -EPERM; }	/* GPU-2: PMCTRL'e yazma YOK */
 static int g_crg_yaz(void *c, u32 off, u32 v) { writel(v, ((struct kk_g2_ctx *)c)->crg + off); return 0; }
 static int g_gpu_oku(void *c, u32 off, u32 *v) { *v = readl(((struct kk_g2_ctx *)c)->gpu + off); return 0; }
+static int g_gpu_yaz(void *c, u32 off, u32 v) { writel(v, ((struct kk_g2_ctx *)c)->gpu + off); return 0; }
 static int g_gpu_id_oku(void *c, u32 *v) { return g_gpu_oku(c, 0, v); }
 
 /* ---------------- sahte ops (yalniz DT karakutu,sahte) ---------------- */
@@ -175,12 +176,12 @@ static const struct kk_gpu1_ops kk_g2_gercek1 = {
 	.mb_oku = g_mb_oku, .mb_yaz = g_mb_yaz, .crg_oku = g_crg_oku, .pm_oku = g_pm_oku, .pm_yaz = g_pm_yaz,
 	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log,
 };
-static const struct kk_gpu2_ops kk_g2_gercek2 = { .crg_yaz = g_crg_yaz, .gpu_oku = g_gpu_oku };
+static const struct kk_gpu2_ops kk_g2_gercek2 = { .crg_yaz = g_crg_yaz, .gpu_oku = g_gpu_oku, .gpu_yaz = g_gpu_yaz };
 static const struct kk_gpu1_ops kk_g2_sahte1 = {
 	.mb_oku = s_mb_oku, .mb_yaz = s_mb_yaz, .crg_oku = s_crg_oku, .pm_oku = s_pm_oku, .pm_yaz = g_pm_yaz,
 	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log,
 };
-static const struct kk_gpu2_ops kk_g2_sahte2 = { .crg_yaz = s_crg_yaz, .gpu_oku = g_gpu_oku };
+static const struct kk_gpu2_ops kk_g2_sahte2 = { .crg_yaz = s_crg_yaz, .gpu_oku = g_gpu_oku, .gpu_yaz = g_gpu_yaz };
 
 /* ---------------- genpd ---------------- */
 static int kk_g2_pd_on(struct generic_pm_domain *pd)
@@ -235,9 +236,9 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 	ssize_t n;
 
 	mutex_lock(&x->kilit);
-	n = sysfs_emit(buf, "etkin=%d dur=%d neden=\"%s\" acik=%d on_n=%u enable_gond=%d disable_gond=%d crg_n=%d crg_ihlal=%d gpu_oku_n=%d gpu_ihlal=%d reset_tamam=%d gpu_id=0x%08x\n%s",
+	n = sysfs_emit(buf, "etkin=%d dur=%d neden=\"%s\" acik=%d on_n=%u enable_gond=%d disable_gond=%d crg_n=%d crg_ihlal=%d gpu_oku_n=%d gpu_ihlal=%d gpu_yaz_n=%d reset_tamam=%d gpu_id=0x%08x\n%s",
 		       x->etkin, x->g.dur, x->g.dur_neden ? x->g.dur_neden : "", x->g.acik, x->g.sira, x->g.g.gond[0], x->g.g.gond[1],
-		       x->g.crg_n, x->g.crg_ihlal, x->g.gpu_oku_n, x->g.gpu_ihlal, x->g.reset_tamam, x->g.g.gpu_id, x->tampon);
+		       x->g.crg_n, x->g.crg_ihlal, x->g.gpu_oku_n, x->g.gpu_ihlal, x->g.gpu_yaz_n, x->g.reset_tamam, x->g.g.gpu_id, x->tampon);
 	mutex_unlock(&x->kilit);
 	return n;
 }

@@ -9,8 +9,10 @@
  * power_off = IPC disable {0x30104,0} (4.9 kbase_platform_off). CRG'ye kapatma yazmasi YOK.
  * DUR (tekrar yok): IPC ack yok/hatali, durum/kapi bozuk, GPU_ID beklenmedik, reset tamam degil -> enable gonderildiyse
  * disable TAM BIR KEZ, g->dur = 1; sonraki power_on reddedilir (donanima dokunulmaz) ta ki yeniden baslatmaya kadar.
- * Yazma kapsami: mailbox-14 (kk_g1_ipc) + CRG 6 yazma (tablodaki sira/deger; baska off/deger -EPERM).
- * GPU okumasi yalniz 0x00 (GPU_ID) ve 0x20 (GPU_IRQ_RAWSTAT), yalniz kapidan sonra.
+ * Yazma kapsami: mailbox-14 (kk_g1_ipc) + CRG 6 yazma (tablodaki sira/deger; baska off/deger -EPERM)
+ *   + G67: GPU'nun KENDI yazmaci GPU_INT_CLEAR (0x24) <- RESET_COMPLETED (0x100), power_on basina TAM 1 kez, CRG dizisinden ONCE
+ *   (upstream panfrost_gpu_soft_reset'in reset'ten once yaptigi temizleme; 4.9 kbase_pm_disable_interrupts de reset'ten once GPU_IRQ_CLEAR yazar).
+ * GPU okumasi yalniz 0x00 (GPU_ID) ve 0x20 (GPU_IRQ_RAWSTAT), yalniz kapidan sonra. GPU yazmasi yalniz 0x24 <- 0x100 (baska off/deger -EACCES).
  */
 #ifndef KK_GPU2_CEKIRDEK_H
 #define KK_GPU2_CEKIRDEK_H
@@ -18,6 +20,7 @@
 #include "kk-gpu1-cekirdek.h"
 
 #define KK_G2_GPU_RAWSTAT	0x20
+#define KK_G2_GPU_INT_CLEAR	0x24
 #define KK_G2_RESET_BITI	BIT(8)		/* GPU_IRQ RESET_COMPLETED (kbase RESET_COMPLETED = 1<<8) */
 #define KK_G2_RESET_MS		500		/* 4.9 RESET_TIMEOUT 500 ms */
 #define KK_G2_CRG_ADIM_N	6
@@ -40,6 +43,7 @@ static const struct kk_g2_crg_adim kk_g2_crg_dizi[KK_G2_CRG_ADIM_N] = {
 struct kk_gpu2_ops {
 	int (*crg_yaz)(void *c, u32 off, u32 v);	/* YALNIZ kk_g2_crg_dizi'den, sirayla */
 	int (*gpu_oku)(void *c, u32 off, u32 *v);	/* YALNIZ ofset 0x00 ve 0x20, kapidan sonra */
+	int (*gpu_yaz)(void *c, u32 off, u32 v);	/* YALNIZ ofset 0x24 <- 0x100, kapidan sonra, power_on basina 1 kez */
 };
 
 struct kk_gpu2 {
@@ -52,6 +56,7 @@ struct kk_gpu2 {
 	int crg_n;			/* bu turdaki CRG yazma sayisi */
 	int crg_ihlal;			/* dizi disi istek */
 	int gpu_oku_n, gpu_ihlal;
+	int gpu_yaz_n;			/* bu turdaki GPU yazma sayisi (beklenen 1) */
 	int reset_tamam;
 	struct kk_gpu1_dur post;
 };
@@ -74,6 +79,7 @@ static inline void kk_g2_basla(struct kk_gpu2 *g)
 	b->s0.gecerli = b->s7b.gecerli = b->s7c.gecerli = b->s9b.gecerli = 0;
 	g->post.gecerli = 0;
 	g->crg_n = 0;
+	g->gpu_yaz_n = 0;
 	g->reset_tamam = 0;
 }
 
@@ -96,6 +102,17 @@ static int kk_g2_crg_yaz(struct kk_gpu2 *g, u32 off, u32 v)
 	}
 	g->crg_n++;
 	return g->op2->crg_yaz(g->g.c, off, v);
+}
+
+/* G67: kapi + tek ofset (GPU_INT_CLEAR) + tek deger (RESET_COMPLETED) + power_on basina 1 kez */
+static int kk_g2_gpu_yaz(struct kk_gpu2 *g, u32 off, u32 v)
+{
+	if (!g->g.kapi || off != KK_G2_GPU_INT_CLEAR || v != KK_G2_RESET_BITI || g->gpu_yaz_n >= 1) {
+		g->gpu_ihlal++;
+		return -EACCES;
+	}
+	g->gpu_yaz_n++;
+	return g->op2->gpu_yaz(g->g.c, off, v);
 }
 
 static int kk_g2_gpu_oku(struct kk_gpu2 *g, u32 off, u32 *v)
@@ -223,6 +240,13 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 	v = 0;
 	if (!kk_g2_gpu_oku(g, KK_G2_GPU_RAWSTAT, &v))
 		KK_G2_LOG(g, "kk: gpu2: S9 RAWSTAT reset oncesi=0x%08x (bit8=%u)\n", v, !!(v & KK_G2_RESET_BITI));
+	/* S9c (G67): GPU_INT_CLEAR <- RESET_COMPLETED, reset'ten ONCE (upstream soft_reset ile ayni; boylece S11 yalniz reset'in yeni kurdugu biti gorur) */
+	r = kk_g2_gpu_yaz(g, KK_G2_GPU_INT_CLEAR, KK_G2_RESET_BITI);
+	if (r) {
+		kk_g2_dur(g, r, "GPU_INT_CLEAR yazmasi reddedildi");
+		goto kapat;
+	}
+	KK_G2_LOG(g, "kk: gpu2: S9c GPU+0x%02x <- 0x%08x (RESET_COMPLETED temizlendi, reset oncesi)\n", KK_G2_GPU_INT_CLEAR, KK_G2_RESET_BITI);
 	/* S10: reset_toplevel CRG dizisi (4.9 sira/deger; her yazma kapi + sira denetimli) */
 	for (t = 0; t < KK_G2_CRG_ADIM_N; t++) {
 		r = kk_g2_crg_yaz(g, kk_g2_crg_dizi[t].off, kk_g2_crg_dizi[t].val);
@@ -263,7 +287,7 @@ static int kk_g2_ac(struct kk_gpu2 *g)
 	}
 	b->kapi = 0;
 	g->acik = 1;
-	KK_G2_LOG(g, "kk: gpu2: ON#%u tamam crg_n=%d gpu_oku_n=%d crg_ihlal=%d gpu_ihlal=%d\n", g->sira, g->crg_n, g->gpu_oku_n, g->crg_ihlal, g->gpu_ihlal);
+	KK_G2_LOG(g, "kk: gpu2: ON#%u tamam crg_n=%d gpu_oku_n=%d crg_ihlal=%d gpu_ihlal=%d gpu_yaz_n=%d\n", g->sira, g->crg_n, g->gpu_oku_n, g->crg_ihlal, g->gpu_ihlal, g->gpu_yaz_n);
 	return 0;
 kapat:
 	kk_g2_ipc_kapat(g);

@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Kara Kutu G64 GPU-1: Mali-G51 guc + yalniz GPU_ID okuma (saf C cekirdek).
+ * Kara Kutu G65 GPU-1b: Mali-G51 guc + yalniz GPU_ID okuma (saf C cekirdek; G64 GPU-1'in duzeltilmisi).
  *
  * Bu baslik kernel'den bagimsizdir (yalniz ops yapisi uzerinden donanima erisir); birim testi
- * (work/g64/gpu1/birim) ayni dosyayi KK_GPU1_BIRIM tanimli olarak derler.
- * Her yazma 4.9 kaynagindaki siraya/degere uyar (work/g64/gpu1/TABLO.md); 4.9'da olmayan yazma yok.
+ * (work/g65/gpu1b/birim) ayni dosyayi KK_GPU1_BIRIM tanimli olarak derler.
+ * Her yazma 4.9 kaynagindaki siraya/degere uyar (work/g65/gpu1b/TABLO.md); 4.9'da olmayan yazma yok.
  *
- * Akis: S0 okuma -> (S5 kisayol) -> S6 IPC enable (mailbox-14, MANUAL_ACK) -> S7 ack -> S7b durum
- *       -> kapi -> S8 GPU_ID (tek okuma) -> S9 IPC disable (yalniz IPC gonderildiyse, tam bir kez) -> S9b durum.
+ * Akis: S0 okuma -> (S5 kisayol) -> [mod 2: S4 hw_vote PMCTRL+0x290] -> S6 IPC enable (mailbox-14, MANUAL_ACK)
+ *       -> S7 ack -> S7b durum -> S7c son durum (kapi) -> S8 GPU_ID (tek okuma)
+ *       -> S9 IPC disable (yalniz IPC gonderildiyse, tam bir kez) -> S9b durum.
+ * Kapi (G65): IPC ack tam (ya da S5 kisayol) VE taze durumda saat b3-5=1, reset b2-4=0, izolasyon b5=0.
+ * PERPWRACK ve PERRSTSTAT3 b18-22 (HPM resetleri) kapida YOK (TABLO B1/B2); yalniz gunluk.
  */
 #ifndef KK_GPU1_CEKIRDEK_H
 #define KK_GPU1_CEKIRDEK_H
@@ -48,10 +51,13 @@
 #define KK_G1_CRG_PERPWRACK	0x15C
 #define KK_G1_PM_HV_SONUC	0x2DC	/* pmctrl (0xfff31000), yalniz gunluk */
 #define KK_G1_CLK_MASKE		0x00000038	/* b3 aclk_g3d_cfg, b4 clk_g3dmt, b5 aclk_g3d: 1 = acik */
-#define KK_G1_RST_MASKE		0x007c001c	/* 1 = reset altinda */
+#define KK_G1_RST_KAPI		0x0000001c	/* b2 arst_g3d_cfg, b3 arst_g3d, b4 rst_g3dmt: 1 = reset altinda (kapi) */
+#define KK_G1_RST_GUNLUK	0x007c001c	/* + b18-22 HPM resetleri: yalniz gunluk ve S9b "S0'a dondu" karsilastirmasi */
 #define KK_G1_ISO_BIT		BIT(5)		/* g3d_iso_en: 1 = izole */
-#define KK_G1_ACK_MASKE		0x01F000C0	/* b6,b7, b20-b25 (g3dshpwrack): 1 = guc var (polarite varsayimi) */
-#define KK_G1_ACK_BILGI_BIT	BIT(26)		/* g3dcg0en: yalniz gunluk */
+/* PERPWRACK (0x15C) kapida yok: g3d ust guc onayi degil (TABLO B2); ham deger gunluge */
+#define KK_G1_OY_OFS		0x290		/* pmctrl GPU_TOP_VOTE0 (vote-src-1: rd 0xff, wr_mask 0xff0000) */
+#define KK_G1_OY_DEGER		0x00ff0019	/* wr_mask | 25 (413000 kHz / 1000 / ratio 16), 4.9 config_hisilicon.c:743 */
+#define KK_G1_OY_FREK		0x19		/* beklenen sonuc [23:16] (S0'da gozlenen) */
 #define KK_G1_GPU_ID_URUN	0x7090		/* Mali-G51 (tSIx): GPU_ID >> 16 */
 #define KK_G1_GPU_ID_R1P1	0x70901010
 
@@ -60,6 +66,7 @@ struct kk_gpu1_ops {
 	void (*mb_yaz)(void *c, u32 v, u32 off);
 	int (*crg_oku)(void *c, u32 off, u32 *v);
 	int (*pm_oku)(void *c, u32 off, u32 *v);
+	int (*pm_yaz)(void *c, u32 off, u32 v);	/* YALNIZ cekirdekteki S4'ten: off=0x290, v=0x00ff0019, en cok 1 (mod 2) */
 	int (*gpu_id_oku)(void *c, u32 *v);	/* GPU MMIO: yalniz cekirdekteki kapidan sonra, ofset 0 */
 	void (*us)(void *c, unsigned int n);	/* kisa bekleme (udelay) */
 	void (*ms)(void *c, unsigned int n);	/* uyku (usleep_range) */
@@ -83,13 +90,17 @@ struct kk_gpu1 {
 	int gond[2];		/* [0] enable, [1] disable: SEND yazildi mi (0/1) */
 	int ipc_ack[2];		/* 1 = beklenen ack alindi */
 	u32 ack_e[KK_G1_KAPASITE], ack_d[KK_G1_KAPASITE];
+	int mod;		/* 1 = oy yok; 2 = S4 hw_vote oyu (4.9 sirasi, IPC'den once) */
+	int oy_n;		/* pm_yaz cagri sayisi (en cok 1) */
+	int oy_yazildi;		/* S4 yazmasi yapildi ve dogrulandi */
+	u32 oy_onceki;		/* S4 oncesi 0x290 */
 	int kapi;		/* GPU MMIO kapisi acik */
 	int mmio_n;		/* gpu_id_oku cagri sayisi */
 	int mmio_ihlal;	/* kapi kapaliyken denenen okuma */
 	u32 gpu_id;
 	int gpu_id_gecerli;
 	int dondu;		/* S9b: durum S0'a dondu */
-	struct kk_gpu1_dur s0, s7b, s9b;
+	struct kk_gpu1_dur s0, s7b, s7c, s9b;
 };
 
 #define KK_G1_LOG(g, ...) ((g)->op->log((g)->c, __VA_ARGS__))
@@ -119,14 +130,13 @@ static int kk_g1_durum_oku(struct kk_gpu1 *g, struct kk_gpu1_dur *d)
 	return 0;
 }
 
-/* guc/saat/izolasyon/reset hepsi "guclu" mu */
+/* saat/izolasyon/GPU-reset hepsi "guclu" mu (PERPWRACK ve b18-22 kapida yok: TABLO B1/B2) */
 static int kk_g1_guclu(const struct kk_gpu1_dur *d)
 {
 	return d->gecerli &&
 	       !(d->iso & KK_G1_ISO_BIT) &&
-	       !(d->rst & KK_G1_RST_MASKE) &&
-	       (d->clk & KK_G1_CLK_MASKE) == KK_G1_CLK_MASKE &&
-	       (d->ack & KK_G1_ACK_MASKE) == KK_G1_ACK_MASKE;
+	       !(d->rst & KK_G1_RST_KAPI) &&
+	       (d->clk & KK_G1_CLK_MASKE) == KK_G1_CLK_MASKE;
 }
 
 /* S9b karsilastirmasi: karar bitleri S0'la ayni mi */
@@ -134,17 +144,15 @@ static int kk_g1_ayni(const struct kk_gpu1_dur *a, const struct kk_gpu1_dur *b)
 {
 	return a->gecerli && b->gecerli &&
 	       (a->clk & KK_G1_CLK_MASKE) == (b->clk & KK_G1_CLK_MASKE) &&
-	       (a->rst & KK_G1_RST_MASKE) == (b->rst & KK_G1_RST_MASKE) &&
-	       (a->iso & KK_G1_ISO_BIT) == (b->iso & KK_G1_ISO_BIT) &&
-	       (a->ack & KK_G1_ACK_MASKE) == (b->ack & KK_G1_ACK_MASKE);
+	       (a->rst & KK_G1_RST_GUNLUK) == (b->rst & KK_G1_RST_GUNLUK) &&
+	       (a->iso & KK_G1_ISO_BIT) == (b->iso & KK_G1_ISO_BIT);
 }
 
 static void kk_g1_durum_yaz(struct kk_gpu1 *g, const char *e, const struct kk_gpu1_dur *d)
 {
-	KK_G1_LOG(g, "kk: gpu: %s: PERSTAT3&0x38=0x%02x PERRSTSTAT3&0x7c001c=0x%08x ISOSTAT.b5=%u PERPWRACK=0x%08x (maske 0x%08x, g3dcg0en=%u) pmctrl2dc[23:16]=0x%02x guclu=%d\n",
-		  e, d->clk & KK_G1_CLK_MASKE, d->rst & KK_G1_RST_MASKE, !!(d->iso & KK_G1_ISO_BIT),
-		  d->ack, d->ack & KK_G1_ACK_MASKE, !!(d->ack & KK_G1_ACK_BILGI_BIT),
-		  (d->frek >> 16) & 0xff, kk_g1_guclu(d));
+	KK_G1_LOG(g, "kk: gpu: %s: PERSTAT3&0x38=0x%02x PERRSTSTAT3&0x1c=0x%02x (b18-22 HPM: 0x%02x) ISOSTAT.b5=%u PERPWRACK=0x%08x (yalniz gunluk) pmctrl2dc[23:16]=0x%02x guclu=%d\n",
+		  e, d->clk & KK_G1_CLK_MASKE, d->rst & KK_G1_RST_KAPI, (d->rst >> 18) & 0x1f, !!(d->iso & KK_G1_ISO_BIT),
+		  d->ack, (d->frek >> 16) & 0xff, kk_g1_guclu(d));
 }
 
 /* ---------------- mailbox-14 senkron IPC (4.9 hisi_mailbox_dev.c, MANUAL_ACK) ---------------- */
@@ -271,13 +279,74 @@ static int kk_g1_ipc(struct kk_gpu1 *g, int idx, u32 m0, u32 *ack)
 	return 0;
 }
 
+/*
+ * ---------------- S4 (yalniz mod 2): hw_vote GPU frekans oyu ----------------
+ * 4.9: kbase_platform_init -> hisi_gpu_devfreq_init -> initial_freq -> hisi_hv_set_freq(gpu_hvdev, 413000)
+ * (config_hisilicon.c:781-811,718-748; hw_vote.c:63-82,120-144): PMCTRL+0x290 <- wr_mask(0xff0000) | 25, IPC'den ONCE.
+ * Kosullar: sonuc[23:16]==0x19 (S0'da gozlenen LPM3 varsayilani) ve 0x290[7:0]!=0x19; aksi halde yazma yok.
+ * Geri alma yok (4.9 de oyu geri almaz: power_off yalniz regulator_disable, config_hisilicon.c:208-221).
+ * Donus 0: devam (yazildi ya da atlandi); <0: IPC gonderilmeden DUR.
+ */
+static int kk_g1_oy(struct kk_gpu1 *g)
+{
+	u32 oy, sonuc, oy2, sonuc2;
+
+	if (g->op->pm_oku(g->c, KK_G1_OY_OFS, &oy) || g->op->pm_oku(g->c, KK_G1_PM_HV_SONUC, &sonuc)) {
+		KK_G1_LOG(g, "kk: gpu: S4 pmctrl 0x290/0x2dc okunamadi; IPC gonderilmeyecek\n");
+		return -EIO;
+	}
+	g->oy_onceki = oy;
+	KK_G1_LOG(g, "kk: gpu: S4 hw_vote oncesi: pmctrl290[7:0]=0x%02x pmctrl2dc[23:16]=0x%02x (hedef 0x%02x)\n",
+		  oy & 0xff, (sonuc >> 16) & 0xff, KK_G1_OY_FREK);
+	if (((sonuc >> 16) & 0xff) != KK_G1_OY_FREK) {
+		KK_G1_LOG(g, "kk: gpu: S4 atlandi: sonuc frekansi beklenen degil (tahmin yok); oy yazilmadi\n");
+		return 0;
+	}
+	if ((oy & 0xff) == KK_G1_OY_FREK) {
+		KK_G1_LOG(g, "kk: gpu: S4 atlandi: oy zaten 0x%02x; yazma yok\n", KK_G1_OY_FREK);
+		return 0;
+	}
+	g->oy_n++;
+	if (g->op->pm_yaz(g->c, KK_G1_OY_OFS, KK_G1_OY_DEGER)) {
+		KK_G1_LOG(g, "kk: gpu: S4 oy yazmasi reddedildi/basarisiz; IPC gonderilmeyecek\n");
+		return -EIO;
+	}
+	g->op->us(g->c, 100);
+	if (g->op->pm_oku(g->c, KK_G1_OY_OFS, &oy2) || g->op->pm_oku(g->c, KK_G1_PM_HV_SONUC, &sonuc2)) {
+		KK_G1_LOG(g, "kk: gpu: S4 geri okuma basarisiz; IPC gonderilmeyecek\n");
+		return -EIO;
+	}
+	KK_G1_LOG(g, "kk: gpu: S4 hw_vote sonrasi: pmctrl290[7:0]=0x%02x pmctrl2dc[23:16]=0x%02x (yazilan 0x%08x)\n",
+		  oy2 & 0xff, (sonuc2 >> 16) & 0xff, KK_G1_OY_DEGER);
+	if ((oy2 & 0xff) != KK_G1_OY_FREK || ((sonuc2 >> 16) & 0xff) != KK_G1_OY_FREK) {
+		KK_G1_LOG(g, "kk: gpu: S4 geri okuma beklenen degil; IPC gonderilmeyecek\n");
+		return -EIO;
+	}
+	g->oy_yazildi = 1;
+	return 0;
+}
+
 /* ---------------- GPU MMIO kapisi ---------------- */
+
+/*
+ * Kapi (yazilimda zorlanir): (S5 kisayol ya da IPC enable ack tam) VE son durum (S7c, taze okuma) guclu:
+ * saat b3-5=1, reset b2-4=0, izolasyon b5=0. Kosullardan biri yoksa GPU MMIO okunmaz (mmio_ihlal++).
+ */
+static int kk_g1_kapi_ac(struct kk_gpu1 *g)
+{
+	if (!(g->kisayol || g->ipc_ack[0]) || kk_g1_durum_oku(g, &g->s7c) || !kk_g1_guclu(&g->s7c)) {
+		g->kapi = 0;
+		return 0;
+	}
+	g->kapi = 1;
+	return 1;
+}
 
 static int kk_g1_gpu_id(struct kk_gpu1 *g)
 {
 	int r;
 
-	if (!g->kapi) {
+	if (!g->kapi || !(g->kisayol || g->ipc_ack[0]) || !g->s7c.gecerli || !kk_g1_guclu(&g->s7c)) {
 		g->mmio_ihlal++;
 		return -EACCES;
 	}
@@ -324,13 +393,18 @@ static void kk_g1_dur(struct kk_gpu1 *g, int rc, const char *neden)
 /*
  * Tek atis. Donus: 0 = GPU_ID beklenen urun; <0 dur nedeni (g->neden). Kapatma her cikista (IPC gonderildiyse).
  */
-static int kk_g1_dene(struct kk_gpu1 *g)
+static int kk_g1_dene(struct kk_gpu1 *g, int mod)
 {
 	int r, t;
 
+	g->mod = mod;
 	g->bitti = 0;
 	g->rc = 0;
 	g->neden = "";
+	if (mod != 1 && mod != 2) {
+		kk_g1_dur(g, -EINVAL, "mod 1 ya da 2 degil");
+		goto son;
+	}
 	/* S0 */
 	r = kk_g1_durum_oku(g, &g->s0);
 	if (r) {
@@ -343,6 +417,14 @@ static int kk_g1_dene(struct kk_gpu1 *g)
 		g->kisayol = 1;
 		KK_G1_LOG(g, "kk: gpu: S5: baslangic zaten guclu; IPC yok\n");
 	} else {
+		/* S4 (yalniz mod 2): hw_vote oyu, 4.9 sirasi (IPC'den once) */
+		if (mod == 2) {
+			r = kk_g1_oy(g);
+			if (r) {
+				kk_g1_dur(g, r, "S4 hw_vote oyu dogrulanamadi");
+				goto son;
+			}
+		}
 		/* S6 + S7 */
 		r = kk_g1_ipc(g, 0, KK_G1_MSG_ENABLE, g->ack_e);
 		if (r == -EBUSY) {
@@ -369,8 +451,13 @@ static int kk_g1_dene(struct kk_gpu1 *g)
 			goto kapat;
 		}
 	}
-	/* S8: kapi + tek GPU_ID okumasi */
-	g->kapi = 1;
+	/* S7c + S8: kapi (ack + taze durum) + tek GPU_ID okumasi */
+	if (!kk_g1_kapi_ac(g)) {
+		kk_g1_durum_yaz(g, "S7c son durum", &g->s7c);
+		kk_g1_dur(g, -EIO, "S7c kapi kapali (ack/saat/reset/izolasyon)");
+		goto kapat;
+	}
+	kk_g1_durum_yaz(g, "S7c son durum", &g->s7c);
 	r = kk_g1_gpu_id(g);
 	g->kapi = 0;
 	if (r) {
@@ -388,8 +475,8 @@ kapat:
 	kk_g1_kapat(g);
 son:
 	g->bitti = 1;
-	KK_G1_LOG(g, "kk: gpu: BITTI rc=%d kisayol=%d enable_gond=%d disable_gond=%d mmio_n=%d mmio_ihlal=%d gpu_id=0x%08x dondu=%d\n",
-		  g->rc, g->kisayol, g->gond[0], g->gond[1], g->mmio_n, g->mmio_ihlal, g->gpu_id, g->dondu);
+	KK_G1_LOG(g, "kk: gpu: BITTI rc=%d mod=%d kisayol=%d enable_gond=%d disable_gond=%d oy_n=%d oy_yazildi=%d mmio_n=%d mmio_ihlal=%d gpu_id=0x%08x dondu=%d\n",
+		  g->rc, g->mod, g->kisayol, g->gond[0], g->gond[1], g->oy_n, g->oy_yazildi, g->mmio_n, g->mmio_ihlal, g->gpu_id, g->dondu);
 	return g->rc;
 }
 

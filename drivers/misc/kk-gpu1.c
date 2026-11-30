@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Kara Kutu G64 GPU-1: Mali-G51 icin guc (LPM3 IPC mailbox-14) + YALNIZ GPU_ID okuma deneyi.
+ * Kara Kutu G65 GPU-1b: Mali-G51 icin guc (LPM3 IPC mailbox-14) + YALNIZ GPU_ID okuma deneyi.
  *
  * Varsayilan pasif: sysfs "dene" yazilmadan hicbir donanim erisimi yok. Acilis basina tek atis
- * (ikinci yazim -EALREADY). Akis, 4.9 kaynak satirlari ve atlanan adimlar: work/g64/gpu1/TABLO.md.
+ * (ikinci yazim -EALREADY). "dene" <- 1: mod 1 (oy yok); <- 2: mod 2 (4.9 hw_vote oyu da, IPC'den once).
+ * Akis, 4.9 kaynak satirlari ve atlanan adimlar: work/g65/gpu1b/TABLO.md.
  * Cekirdek mantik kk-gpu1-cekirdek.h (saf C; birim testi ayni dosyayi derler). Bu dosya yalniz
  * donanim ops'larini (mailbox MMIO, CRG/PMCTRL regmap okumasi, GPU_ID tek okuma) ve sysfs'i baglar.
  *
  * Yazma kapsami (yalniz): LPM3 IPC mailbox-14 yazmaclari (4.9'daki sira/deger; enable {0x30004,0},
- * disable {0x30104,0}). CRG/PMCTRL/PMIC/sarj/Type-C'ye yazma YOK; GPU'ya yazma YOK (GPU_ID tek okuma,
+ * disable {0x30104,0}) ve YALNIZ mod 2'de PMCTRL+0x290 <- 0x00ff0019 (en cok 1, 4.9 hw_vote oyu; g_pm_yaz baska
+ * ofset/degeri reddeder). CRG/PMIC/sarj/Type-C'ye yazma YOK; GPU'ya yazma YOK (GPU_ID tek okuma,
  * kapidan sonra, ofset 0). Panfrost yok; DT'de GPU (Mali) dugumu yok.
  * DT dugumu "reg"siz: IPC blogu (e896b000) kk-sensor-okuma ile paylasilir, kaynak istegi yapilmaz.
  * QEMU: DT "karakutu,sahte" ile donanim yerine RAM'deki sahte mailbox/CRG kullanilir.
@@ -29,6 +31,9 @@
 
 #define KK_G1_TAMPON	6144
 
+static int otomatik_mod = 1;
+module_param(otomatik_mod, int, 0444);
+MODULE_PARM_DESC(otomatik_mod, "yalniz otomatik_sahte ile: 1 ya da 2 (QEMU duman)");
 static bool otomatik_sahte;
 module_param(otomatik_sahte, bool, 0444);
 MODULE_PARM_DESC(otomatik_sahte, "yalniz DT karakutu,sahte iken: acilista dene'yi bir kez calistir (QEMU duman)");
@@ -39,11 +44,14 @@ struct kk_g1_ctx {
 	void __iomem *ipc;
 	phys_addr_t gpu_pa;
 	u32 gpu_boy;
+	phys_addr_t pm_pa;	/* pmctrl 0xfff31000 (yalniz S4 oy yazmasi icin gecici harita) */
+	u32 pm_boy;
 	bool sahte;
 	/* sahte donanim (QEMU) */
 	u32 smb[0xA04 / 4];
 	u32 s_clk, s_rst, s_iso, s_ack;
 	u32 s_gpu_id;
+	u32 s_oy, s_oy_n, s_sonuc;
 	u32 s_unlock;
 	bool s_acik;
 	/* sonuc */
@@ -66,6 +74,22 @@ static int g_crg_oku(void *c, u32 off, u32 *v)
 static int g_pm_oku(void *c, u32 off, u32 *v)
 {
 	return regmap_read(((struct kk_g1_ctx *)c)->pmctrl, off, v);
+}
+
+/* S4: tek izinli PMCTRL yazmasi (ofset 0x290, deger 0x00ff0019); baska her sey reddedilir */
+static int g_pm_yaz(void *c, u32 off, u32 v)
+{
+	struct kk_g1_ctx *x = c;
+	void __iomem *p;
+
+	if (off != KK_G1_OY_OFS || v != KK_G1_OY_DEGER)
+		return -EPERM;
+	p = ioremap(x->pm_pa, x->pm_boy);
+	if (!p)
+		return -ENOMEM;
+	writel(v, p + off);
+	iounmap(p);
+	return 0;
 }
 
 static int g_gpu_id_oku(void *c, u32 *v)
@@ -108,15 +132,13 @@ static void s_mb_yaz(void *c, u32 v, u32 off)
 		if (m0 == KK_G1_MSG_ENABLE) {
 			x->s_acik = true;
 			x->s_clk |= KK_G1_CLK_MASKE;
-			x->s_rst &= ~KK_G1_RST_MASKE;
+			x->s_rst &= ~KK_G1_RST_KAPI;	/* b18-22 reset altinda kalir (cihaz G64 gozlemi) */
 			x->s_iso &= ~KK_G1_ISO_BIT;
-			x->s_ack |= KK_G1_ACK_MASKE;
 		} else if (m0 == KK_G1_MSG_DISABLE) {
 			x->s_acik = false;
 			x->s_clk &= ~KK_G1_CLK_MASKE;
-			x->s_rst |= KK_G1_RST_MASKE;
+			x->s_rst |= KK_G1_RST_GUNLUK;
 			x->s_iso |= KK_G1_ISO_BIT;
-			x->s_ack &= ~KK_G1_ACK_MASKE;
 		}
 	}
 }
@@ -134,7 +156,28 @@ static int s_crg_oku(void *c, u32 off, u32 *v)
 	return -EINVAL;
 }
 
-static int s_pm_oku(void *c, u32 off, u32 *v) { *v = 0x00150000; return 0; }
+static int s_pm_oku(void *c, u32 off, u32 *v)
+{
+	struct kk_g1_ctx *x = c;
+
+	switch (off) {
+	case KK_G1_OY_OFS: *v = x->s_oy; return 0;
+	case KK_G1_PM_HV_SONUC: *v = x->s_sonuc; return 0;
+	}
+	return -EINVAL;
+}
+
+static int s_pm_yaz(void *c, u32 off, u32 v)
+{
+	struct kk_g1_ctx *x = c;
+
+	if (off != KK_G1_OY_OFS || v != KK_G1_OY_DEGER)
+		return -EPERM;
+	x->s_oy = v & 0xff;
+	x->s_oy_n++;
+	return 0;
+}
+
 static int s_gpu_id_oku(void *c, u32 *v) { struct kk_g1_ctx *x = c; *v = x->s_acik ? x->s_gpu_id : 0xffffffff; return 0; }
 
 /* ---------------- ortak ops ---------------- */
@@ -163,17 +206,17 @@ static void g_log(void *c, const char *fmt, ...)
 }
 
 static const struct kk_gpu1_ops kk_g1_gercek = {
-	.mb_oku = g_mb_oku, .mb_yaz = g_mb_yaz, .crg_oku = g_crg_oku, .pm_oku = g_pm_oku,
+	.mb_oku = g_mb_oku, .mb_yaz = g_mb_yaz, .crg_oku = g_crg_oku, .pm_oku = g_pm_oku, .pm_yaz = g_pm_yaz,
 	.gpu_id_oku = g_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log,
 };
 
 static const struct kk_gpu1_ops kk_g1_sahte = {
-	.mb_oku = s_mb_oku, .mb_yaz = s_mb_yaz, .crg_oku = s_crg_oku, .pm_oku = s_pm_oku,
+	.mb_oku = s_mb_oku, .mb_yaz = s_mb_yaz, .crg_oku = s_crg_oku, .pm_oku = s_pm_oku, .pm_yaz = s_pm_yaz,
 	.gpu_id_oku = s_gpu_id_oku, .us = g_us, .ms = g_ms, .log = g_log,
 };
 
 /* ---------------- sysfs ---------------- */
-static int kk_g1_calistir(struct kk_g1_ctx *x)
+static int kk_g1_calistir(struct kk_g1_ctx *x, int mod)
 {
 	int r;
 
@@ -182,7 +225,7 @@ static int kk_g1_calistir(struct kk_g1_ctx *x)
 	mutex_lock(&x->kilit);
 	x->tn = 0;
 	x->tampon[0] = 0;
-	r = kk_g1_dene(&x->g);
+	r = kk_g1_dene(&x->g, mod);
 	mutex_unlock(&x->kilit);
 	return r;
 }
@@ -191,10 +234,10 @@ static ssize_t dene_store(struct device *dev, struct device_attribute *a, const 
 {
 	struct kk_g1_ctx *x = dev_get_drvdata(dev);
 
-	if (n < 1 || buf[0] != '1' || (n > 1 && buf[1] != '\n'))
+	if (n < 1 || (buf[0] != '1' && buf[0] != '2') || (n > 1 && buf[1] != '\n'))
 		return -EINVAL;
 	/* hata kodu (GPU_ID beklenmedik vb.) sonuc'ta; yazma kendisi ancak tek atis ihlalinde hata verir */
-	if (kk_g1_calistir(x) == -EALREADY)
+	if (kk_g1_calistir(x, buf[0] - '0') == -EALREADY)
 		return -EALREADY;
 	return n;
 }
@@ -208,9 +251,9 @@ static ssize_t sonuc_show(struct device *dev, struct device_attribute *a, char *
 	if (!atomic_read(&x->atis))
 		return sysfs_emit(buf, "kk: gpu: henuz denenmedi (dene'ye 1 yazin; acilis basina tek atis)\n");
 	mutex_lock(&x->kilit);
-	n = sysfs_emit(buf, "bitti=%d rc=%d neden=\"%s\" kisayol=%d enable_gond=%d disable_gond=%d mmio_n=%d mmio_ihlal=%d gpu_id=0x%08x dondu=%d\n%s",
-		       x->g.bitti, x->g.rc, x->g.neden ? x->g.neden : "", x->g.kisayol, x->g.gond[0], x->g.gond[1],
-		       x->g.mmio_n, x->g.mmio_ihlal, x->g.gpu_id, x->g.dondu, x->tampon);
+	n = sysfs_emit(buf, "bitti=%d rc=%d mod=%d neden=\"%s\" kisayol=%d enable_gond=%d disable_gond=%d oy_n=%d oy_yazildi=%d mmio_n=%d mmio_ihlal=%d gpu_id=0x%08x dondu=%d\n%s",
+		       x->g.bitti, x->g.rc, x->g.mod, x->g.neden ? x->g.neden : "", x->g.kisayol, x->g.gond[0], x->g.gond[1],
+		       x->g.oy_n, x->g.oy_yazildi, x->g.mmio_n, x->g.mmio_ihlal, x->g.gpu_id, x->g.dondu, x->tampon);
 	mutex_unlock(&x->kilit);
 	return n;
 }
@@ -239,7 +282,8 @@ static int kk_gpu1_probe(struct platform_device *pdev)
 		x->smb[KK_G1_MB_MODE(KK_G1_KANAL) / 4] = KK_G1_MB_IDLE;
 		x->smb[KK_G1_MB_LOCK / 4] = 1;
 		/* sahte baslangic: kapali (clk 0, reset altinda, izole, guc onayi yok) */
-		x->s_clk = 0; x->s_rst = KK_G1_RST_MASKE; x->s_iso = KK_G1_ISO_BIT; x->s_ack = 0;
+		x->s_clk = 0; x->s_rst = KK_G1_RST_GUNLUK; x->s_iso = KK_G1_ISO_BIT; x->s_ack = 0x0007fc28;
+		x->s_oy = 0; x->s_sonuc = 0x00190000;
 		x->s_gpu_id = KK_G1_GPU_ID_R1P1;
 		of_property_read_u32(np, "karakutu,sahte-gpu-id", &x->s_gpu_id);
 		dev_info(dev, "kk: gpu: SAHTE mod (donanima dokunulmaz)\n");
@@ -261,13 +305,17 @@ static int kk_gpu1_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, -EINVAL, "kk: gpu: karakutu,gpu-adres <0xe82c0000 0x1000> degil\n");
 		x->gpu_pa = v[0];
 		x->gpu_boy = v[1];
+		if (of_property_read_u32_array(np, "karakutu,pm-adres", v, 2) || v[0] != 0xfff31000 || v[1] != 0x1000)
+			return dev_err_probe(dev, -EINVAL, "kk: gpu: karakutu,pm-adres <0xfff31000 0x1000> degil\n");
+		x->pm_pa = v[0];
+		x->pm_boy = v[1];
 	}
 	platform_set_drvdata(pdev, x);
 	device_create_file(dev, &dev_attr_dene);
 	device_create_file(dev, &dev_attr_sonuc);
 	dev_info(dev, "kk: gpu: hazir (pasif; /sys/devices/platform/%s/dene'ye 1 yazilinca tek atis)\n", dev_name(dev));
 	if (x->sahte && otomatik_sahte)
-		kk_g1_calistir(x);
+		kk_g1_calistir(x, otomatik_mod);
 	return 0;
 }
 

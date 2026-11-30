@@ -620,6 +620,15 @@ config KK_SENSOR_OKUMA
 	  (the 4.9 SMC 0xc5009900), and reboots to the bootloader when a temperature
 	  fuse trips. Never writes PMIC or charger registers.
 
+config KK_GPU1
+	bool "Kara Kutu: Mali-G51 power + GPU_ID read experiment (GPU-1, default passive)"
+	depends on OF && MFD_SYSCON
+	help
+	  Kara Kutu (G64, GPU-1): on a single sysfs trigger per boot, sends the 4.9
+	  g3d regulator enable IPC (LPM3 mailbox-14), checks clock/isolation/reset
+	  status read-only, reads GPU_ID once, then sends the disable IPC. No CRG,
+	  PMCTRL, PMIC or GPU register writes. Passive until the trigger is written.
+
 config KK_I2C6_KAPI
 	bool "Kara Kutu: Kirin 710 i2c6 gate (read-only CRG/pinmux check)"
 	depends on OF && OF_IRQ && I2C_DESIGNWARE_PLATFORM

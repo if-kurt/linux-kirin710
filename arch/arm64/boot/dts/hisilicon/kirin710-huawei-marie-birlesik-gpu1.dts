@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Kara Kutu G64 GPU-1: gunluk imaj 5 DT'si (birlesik-sdio25) + tek "kk-gpu1" dugumu.
+ * Dugum "reg"siz: IPC blogu (e896b000) kk-sensor-okuma ile paylasilir, kaynak istegi yapilmaz; GPU (e82c0000)
+ * yalniz adres ozelligi olarak durur (surucu ancak guc/saat/reset dogrulandiktan sonra tek kez haritalar).
+ * GPU (Mali) dugumu YOK; Panfrost yok. Surucu pasif: sysfs tetigi olmadan hicbir donanim erisimi yok.
+ */
+#include "kirin710-huawei-marie-birlesik-sdio25.dts"
+
+/ {
+	kk-gpu1 {
+		compatible = "karakutu,kirin710-gpu1";
+		karakutu,crg = <&crg>;
+		karakutu,pmctrl = <&pmctrl>;
+		karakutu,ipc-adres = <0xe896b000 0x1000>;
+		karakutu,gpu-adres = <0xe82c0000 0x1000>;
+		karakutu,ipc-unlock = <0x1acce551>;
+	};
+};

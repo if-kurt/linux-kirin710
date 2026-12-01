@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/kthread.h>
 #include <linux/delay.h>
+#include <linux/ktime.h>
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
 #include <linux/netdevice.h>
@@ -34,6 +35,7 @@
 #include "plat_cali.h"
 #include "kk_m3b_kapi.h"
 #include "kk_m3b_log.h"
+#include "kk_m3b_yoklama.h"
 netdev_tx_t kk_m3b_xmit_dusur(struct sk_buff *skb, struct net_device *dev);
 
 extern int ini_cfg_init(void);
@@ -312,35 +314,72 @@ static void kk_ios_oku(unsigned int *hz, unsigned int *bit, unsigned int *timing
 }
 
 /* 60 sn'de bir, yalniz aktarim olduysa tek satir ozet (paket basina satir YOK). Onceki degerler yerel. */
-struct kk_hiz_ozet { u64 rx_b, tx_b; int rx_p, tx_p, tur; unsigned long j; };
+struct kk_hiz_ozet { u64 rx_b, tx_b; int rx_p, tx_p, tur, uy; unsigned long j; };
+/* G76 P sayaclari (kk_yokla): veri isleyen okuma, ardisik (uyumadan) okuma, uyku sayisi [kisa, normal, bos] = uyanma */
+static atomic_t kk_yk_veri = ATOMIC_INIT(0), kk_yk_ardisik = ATOMIC_INIT(0);
+static atomic_t kk_yk_uyku[3] = { ATOMIC_INIT(0), ATOMIC_INIT(0), ATOMIC_INIT(0) };
+static int kk_m3b_yoklama_kip = 1;
+static int kk_yk_uyanma(void)
+{
+	return atomic_read(&kk_yk_uyku[0]) + atomic_read(&kk_yk_uyku[1]) + atomic_read(&kk_yk_uyku[2]);
+}
 static void kk_hiz_ozet_bas(struct kk_hiz_ozet *o)
 {
 	u64 rb = atomic64_read(&kk_hiz_rx_bayt), tb = atomic64_read(&kk_hiz_tx_bayt);
 	int rp = atomic_read(&kk_hiz_rx_paket), tp = atomic_read(&kk_hiz_tx_paket), tur = atomic_read(&kk_m3b_isr_tur);
+	int uy = kk_yk_uyanma();
 	unsigned int hz, bit, tm;
 
 	o->j = jiffies;
 	if (rb != o->rx_b || tb != o->tx_b) {
 		kk_ios_oku(&hz, &bit, &tm);
-		pr_info("kk: m3b: hiz 60sn: rx %llu B/%d pkt, tx %llu B/%d pkt, yoklama %d tur, ios %u %u (toplam rx %llu B tx %llu B; bastirilan log %d)\n",
-			rb - o->rx_b, rp - o->rx_p, tb - o->tx_b, tp - o->tx_p, tur - o->tur, hz, bit, rb, tb, atomic_read(&kk_log_bast_top));
+		pr_info("kk: m3b: hiz 60sn: rx %llu B/%d pkt, tx %llu B/%d pkt, yoklama %d tur %d uyanma (kip %d), ios %u %u (toplam rx %llu B tx %llu B; bastirilan log %d)\n",
+			rb - o->rx_b, rp - o->rx_p, tb - o->tx_b, tp - o->tx_p, tur - o->tur, uy - o->uy, READ_ONCE(kk_m3b_yoklama_kip),
+			hz, bit, rb, tb, atomic_read(&kk_log_bast_top));
 	}
-	o->rx_b = rb; o->tx_b = tb; o->rx_p = rp; o->tx_p = tp; o->tur = tur;
+	o->rx_b = rb; o->tx_b = tb; o->rx_p = rp; o->tx_p = tp; o->tur = tur; o->uy = uy;
 }
 
-/* K3: port'un oal_sdio_do_isr'ı GPIO/sdio irq yerine yoklamayla (A10 ile aynı aralık); 4.9 oal_gpio_rxdata_thread deseni. */
+/* G76 P: yoklama kipi (0 eski / 1 uyarlanir; kk_m3b_yoklama.h), calisma aninda degisir: /sys/module/hi1102_plat/parameters/kk_m3b_yoklama_kip */
+static int kk_yk_kip_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 1)
+		return -EINVAL;
+	*(int *)kp->arg = n;
+	pr_info("kk: m3b: yoklama kipi %d (%s)\n", n, n ? "uyarlanir: veri varken uyumadan, dilim 5 ms / 16 okuma" : "eski: her okumada 10 ms");
+	return 0;
+}
+static const struct kernel_param_ops kk_yk_kip_ops = { .set = kk_yk_kip_yaz, .get = param_get_int };
+core_param_cb(kk_m3b_yoklama_kip, &kk_yk_kip_ops, &kk_m3b_yoklama_kip, 0644);
+
+static u32 kk_dr(struct oal_sdio *s)
+{
+	return s->func1_stat.func1_data_int_count + s->func1_stat.func1_msg_int_count;
+}
+
+/* K3: port'un oal_sdio_do_isr'ı GPIO/sdio irq yerine yoklamayla (A10 ile aynı aralık); 4.9 oal_gpio_rxdata_thread deseni.
+ * G76 P: kip 1'de veri isleyen okumadan sonra uyumadan yeniden okur (ayni okuma; kilitler her okumada birakilir). */
 static int kk_yokla(void *v)
 {
 	struct oal_sdio *s = oal_get_sdio_default_handler();
 	unsigned long son = jiffies;
-	int ret, once = 0;
+	int ret, karar, adim;
+	u32 dr;
+	ktime_t dilim;
 	struct kk_hiz_ozet oz = { .j = jiffies };
 
-	pr_info("kk: m3b: yoklama basladi (%d ms; 1 sn iletisiz -> %d ms); kesme kaydi YOK\n", KK_M3B_YOKLAMA_MS, KK_M3B_BOS_MS);
+	pr_info("kk: m3b: yoklama basladi (kip %d; %d ms; 1 sn iletisiz -> %d ms); kesme kaydi YOK\n", kk_m3b_yoklama_kip,
+		KK_M3B_YOKLAMA_MS, KK_M3B_BOS_MS);
 	while (!kthread_should_stop() && !kk_m3b_durdu()) {
-		if (s && s->func && oal_sdio_get_state(s, OAL_SDIO_RX)) {
-			u32 dr = s->func1_stat.func1_data_int_count + s->func1_stat.func1_msg_int_count;
+		karar = KK_YK_UYU_NORMAL;
+		adim = 0;
+		dilim = ktime_get();
+		while (s && s->func && oal_sdio_get_state(s, OAL_SDIO_RX)) {
+			int kip = READ_ONCE(kk_m3b_yoklama_kip), veri;
 
+			dr = kk_dr(s);
 			oal_sdio_rx_transfer_lock(s);
 			sdio_claim_host(s->func);
 			ret = oal_sdio_do_isr(s);
@@ -350,20 +389,34 @@ static int kk_yokla(void *v)
 			if (ret) {
 				atomic_inc(&kk_m3b_isr_hata);
 				kk_m3b_dur("oal_sdio_do_isr hata (SDIO okuma/RERROR/biçim)");
-				break;
+				goto bitti;
 			}
-			if (dr != once) {
-				once = dr;
+			veri = kk_dr(s) != dr;
+			if (veri) {
 				son = jiffies;
+				atomic_inc(&kk_yk_veri);
 			}
+			adim++;
+			karar = kk_yk_karar(kip, veri, adim, (unsigned long)ktime_us_delta(ktime_get(), dilim),
+					    jiffies_to_msecs(jiffies - son));
+			if (karar != KK_YK_DEVAM || kthread_should_stop() || kk_m3b_durdu())
+				break;
+			atomic_inc(&kk_yk_ardisik);
+			cond_resched();
 		}
+		if (karar == KK_YK_DEVAM)
+			karar = KK_YK_UYU_NORMAL;
+		if (karar == KK_YK_UYU_NORMAL && time_after(jiffies, son + HZ))
+			karar = KK_YK_UYU_BOS;	/* RX kapaliyken de eski davranis */
 		if (time_after(jiffies, oz.j + KK_LOG_ARALIK_S * HZ))
 			kk_hiz_ozet_bas(&oz);
-		if (time_after(jiffies, son + HZ))
-			msleep(KK_M3B_BOS_MS);
+		atomic_inc(&kk_yk_uyku[karar - KK_YK_UYU_KISA]);
+		if (karar == KK_YK_UYU_KISA)
+			usleep_range(KK_YK_KISA_US, 2 * KK_YK_KISA_US);
 		else
-			msleep(KK_M3B_YOKLAMA_MS);
+			msleep(karar == KK_YK_UYU_BOS ? KK_M3B_BOS_MS : KK_M3B_YOKLAMA_MS);
 	}
+bitti:
 	pr_info("kk: m3b: yoklama bitti (tur %d, hata %d)\n", atomic_read(&kk_m3b_isr_tur), atomic_read(&kk_m3b_isr_hata));
 	return 0;
 }
@@ -530,11 +583,13 @@ static ssize_t hiz_show(struct kobject *k, struct kobj_attribute *a, char *b)
 	unsigned int hz, bit, tm;
 
 	kk_ios_oku(&hz, &bit, &tm);
-	return sysfs_emit(b, "rx_bayt=%llu rx_paket=%d rx_aktarim=%d tx_bayt=%llu tx_paket=%d tx_aktarim=%d yoklama_tur=%d yoklama_hata=%d ios_hz=%u ios_bit=%u ios_timing=%u yoklama_ms=%d/%d log_bastirilan=%d up_sn=%u\n",
+	return sysfs_emit(b, "rx_bayt=%llu rx_paket=%d rx_aktarim=%d tx_bayt=%llu tx_paket=%d tx_aktarim=%d yoklama_tur=%d yoklama_hata=%d ios_hz=%u ios_bit=%u ios_timing=%u yoklama_ms=%d/%d log_bastirilan=%d up_sn=%u yoklama_kip=%d yoklama_veri=%d yoklama_ardisik=%d uyku_kisa=%d uyku_normal=%d uyku_bos=%d\n",
 		(unsigned long long)atomic64_read(&kk_hiz_rx_bayt), atomic_read(&kk_hiz_rx_paket), atomic_read(&kk_hiz_rx_akt),
 		(unsigned long long)atomic64_read(&kk_hiz_tx_bayt), atomic_read(&kk_hiz_tx_paket), atomic_read(&kk_hiz_tx_akt),
 		atomic_read(&kk_m3b_isr_tur), atomic_read(&kk_m3b_isr_hata), hz, bit, tm, KK_M3B_YOKLAMA_MS, KK_M3B_BOS_MS,
-		atomic_read(&kk_log_bast_top), kk_hiz_bas_j ? jiffies_to_msecs(jiffies - kk_hiz_bas_j) / 1000 : 0);
+		atomic_read(&kk_log_bast_top), kk_hiz_bas_j ? jiffies_to_msecs(jiffies - kk_hiz_bas_j) / 1000 : 0,
+		READ_ONCE(kk_m3b_yoklama_kip), atomic_read(&kk_yk_veri), atomic_read(&kk_yk_ardisik), atomic_read(&kk_yk_uyku[0]),
+		atomic_read(&kk_yk_uyku[1]), atomic_read(&kk_yk_uyku[2]));
 }
 static struct kobj_attribute kk_hiz_attr = __ATTR_RO(hiz);
 #ifdef CONFIG_KK_HI1102_M3C

@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Kara Kutu G76 P: m3b yoklama karari (saf mantik; cekirdek kk_yokla ve kullanici alani model sinamasi ayni kodu kullanir).
+ * Yeni SDIO yazma sinifi YOK: ayni oal_sdio_do_isr okumalari, yalniz aralari degisir.
+ *  kip 0 (eski, G55-G75): her okumadan sonra 10 ms uyku; 1 sn veri yoksa 100 ms.
+ *  kip 1 (uyarlanir): okuma veri isledi ise (func1 data/msg kesme sayaci artti) UYUMADAN yeniden okur; ust sinir
+ *        KK_YK_ARDISIK okuma ya da KK_YK_DILIM_US dilim. Dilim veri varken dolduysa kisa uyku (KK_YK_KISA_US; baska islere
+ *        yer acar); okuma veri bulmadiysa eski uyku (10 ms; 1 sn bossa 100 ms) -> bosta uyanma hizi kip 0 ile ayni.
+ */
+#ifndef KK_M3B_YOKLAMA_H
+#define KK_M3B_YOKLAMA_H
+#define KK_YK_ARDISIK		16	/* bir dilimde en cok okuma (veri okumasi ~2-5 ms: dilim once dolar; kucuk paketlerde sinir) */
+#define KK_YK_DILIM_US		5000	/* bir dilimin en uzun suresi */
+#define KK_YK_KISA_US		1000	/* dilim veri varken dolunca uyku (usleep_range alt siniri; ust = 2x) */
+#define KK_YK_NORMAL_MS		10	/* KK_M3B_YOKLAMA_MS */
+#define KK_YK_BOS_MS		100	/* KK_M3B_BOS_MS */
+#define KK_YK_BOS_ESIK_MS	1000	/* bu kadar veri yoksa bos uyku */
+
+enum { KK_YK_DEVAM, KK_YK_UYU_KISA, KK_YK_UYU_NORMAL, KK_YK_UYU_BOS };
+
+/* bir okumadan sonra: kip, bu okuma veri isledi mi, dilimdeki okuma sayisi (bu dahil), dilim basindan gecen us,
+ * son veriden beri gecen ms */
+static inline int kk_yk_karar(int kip, int veri, int adim, unsigned long gecen_us, unsigned long verisiz_ms)
+{
+	if (kip == 1 && veri) {
+		if (adim < KK_YK_ARDISIK && gecen_us < KK_YK_DILIM_US)
+			return KK_YK_DEVAM;
+		return KK_YK_UYU_KISA;
+	}
+	return verisiz_ms > KK_YK_BOS_ESIK_MS ? KK_YK_UYU_BOS : KK_YK_UYU_NORMAL;
+}
+#endif

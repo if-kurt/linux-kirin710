@@ -244,6 +244,11 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			if (!kk_m3c_bssid_mi(p)) return "JOIN_SET_REG BSSID onayli degil";
 			if (p[9] != 0 || !kk_tr_kanal(p[8], 0)) return "JOIN_SET_REG kanal 2,4 GHz TR degil";
 			return NULL;
+		case 26:	/* G75 (onayli, 4.9 davranisi): DSCR_OPT {durum (0/1)}; hmac_pkt_mem_opt_stat_reset,
+				 * tx uyarlayici hmac_hcc_tx_convert_event_to_netbuf_uint8 -> yuk 1 B (HCC toplam 4 B) */
+			*sinif = "WLAN_CTX 26 DSCR_OPT"; *gizli = 0;
+			if (pl != 1) return "DSCR_OPT boy 1 degil";
+			return p[0] <= 1 ? NULL : "DSCR_OPT durum 0/1 degil";
 		case 11: *sinif = "WLAN_CTX 11 JOIN_DTIM_TSF_REG"; *gizli = 0; return pl == 16 ? NULL : "JOIN_DTIM_TSF_REG boy";
 		case 12: *sinif = "WLAN_CTX 12 CONN_RESULT"; *gizli = 0; return pl == 4 ? NULL : "CONN_RESULT boy";
 		case 13: *sinif = "WLAN_CTX 13 ASOC_WRITE_REG"; *gizli = 0; return pl == 4 ? NULL : "ASOC_WRITE_REG boy";

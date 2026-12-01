@@ -102,6 +102,11 @@
 #define   COHERENCY_ACE_LITE		BIT(0)
 #define   COHERENCY_ACE			BIT(1)
 
+#define GPU_COHERENCY_ENABLE		0x304	/* (RW) Coherency protocol selection */
+#define   GPU_COHERENCY_PROT_ACE_LITE	0
+#define   GPU_COHERENCY_PROT_ACE	1
+#define   GPU_COHERENCY_PROT_NONE	31
+
 #define GPU_STACK_PRESENT_LO		0xE00   /* (RO) Core stack present bitmap, low word */
 #define GPU_STACK_PRESENT_HI		0xE04   /* (RO) Core stack present bitmap, high word */
 

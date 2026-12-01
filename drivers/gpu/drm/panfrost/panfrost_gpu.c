@@ -130,6 +130,31 @@ void panfrost_gpu_kk_quirk(struct panfrost_device *pfdev)
 	 */
 	gpu_write(pfdev, GPU_PWR_KEY, GPU_PWR_KEY_UNLOCK);
 	gpu_write(pfdev, GPU_PWR_OVERRIDE1, 0xc4b00960);
+
+	/*
+	 * Coherency protocol: ACE-Lite, written after every reset/power-on, after the
+	 * SHADER/TILER/JM config quirks, as 4.9 kbase does with DT system-coherency = 0
+	 * (mali_kbase_cache_policy_backend.c, called from mali_kbase_pm_driver.c after
+	 * the hw_issues writes). Only when the GPU advertises ACE-Lite. The value found
+	 * before the first write and the read-back are logged once.
+	 */
+	if (pfdev->features.coherency_features & COHERENCY_ACE_LITE) {
+		u32 onceki = gpu_read(pfdev, GPU_COHERENCY_ENABLE);
+		u32 sonra;
+
+		gpu_write(pfdev, GPU_COHERENCY_ENABLE, GPU_COHERENCY_PROT_ACE_LITE);
+		sonra = gpu_read(pfdev, GPU_COHERENCY_ENABLE);
+		dev_info_once(pfdev->dev,
+			      "kk: COHERENCY_FEATURES=0x%x COHERENCY_ENABLE onceki=0x%x -> %u, geri okuma=0x%x\n",
+			      pfdev->features.coherency_features, onceki,
+			      GPU_COHERENCY_PROT_ACE_LITE, sonra);
+		if (sonra != GPU_COHERENCY_PROT_ACE_LITE)
+			dev_warn_once(pfdev->dev,
+				      "kk: COHERENCY_ENABLE geri okuma 0x%x (beklenen 0)\n", sonra);
+	} else {
+		dev_warn_once(pfdev->dev, "kk: COHERENCY_FEATURES=0x%x ACE-Lite yok; COHERENCY_ENABLE yazilmadi\n",
+			      pfdev->features.coherency_features);
+	}
 }
 
 void panfrost_gpu_amlogic_quirk(struct panfrost_device *pfdev)

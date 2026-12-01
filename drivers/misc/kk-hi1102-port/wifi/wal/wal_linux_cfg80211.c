@@ -6441,6 +6441,7 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_scan(oal_wiphy_stru *pst_wiphy, oal_cfg8021
     return wal_cfg80211_scan(pst_wiphy, pst_request);
 }
 #ifdef CONFIG_KK_HI1102_M3C
+extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c */
 /* Kara Kutu G57 M3c (Beyin G57 cercevesi; G56 taslagindan): connect/disconnect + anahtar op'lari. Kapilar (TASARIM-M3C §1.2):
    (a) BSS son 30 sn icinde PASIF taramada duyulmus olmali (cfg80211_get_bss: suresi dolan BSS donmez) -> beacon duyulmadan yayin yok;
    (b) kanal 2,4 GHz (M3c-1), RADAR (DFS) / DISABLED degil; NO_IR bayragi korunur (self-managed, beacon ipucu yok);
@@ -6543,10 +6544,15 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_connect(oal_wiphy_stru *pst_wiphy, oal_net_
         return kk_m3c_baglan_reddet("BSS son 30 sn icinde pasif taramada duyulmadi", -ENOENT);
     ch = bss->channel;
     g = OAL_PTR_NULL;
-    if (OAL_PTR_NULL == ch || (ch->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_RADAR)))
-        g = "kanal DFS/RADAR ya da kapali";
-    else if (ch->band != NL80211_BAND_2GHZ)
-        g = "kanal 2,4 GHz degil (M3c-1)";
+    /* G75 W3: kk_m3c_5g (kk_m3b.c; 0 = yalniz 2,4 GHz [varsayilan], 1 = + 5 GHz DFS disi, 2 = + DFS/RADAR). DISABLED (ch 144 vb.)
+     * her kipte red. DFS'te istasyon yalniz AP'nin beacon'unu pasif taramada duyduktan (<= 30 sn, yukaridaki get_bss) sonra
+     * baglanir; radar tespiti AP'nin isidir. Ayni anahtar HCC tx JOIN_SET_REG kapisini da acar (kk_m3b_tx_liste.h). */
+    if (OAL_PTR_NULL == ch || (ch->flags & IEEE80211_CHAN_DISABLED))
+        g = "kanal kapali";
+    else if ((ch->flags & IEEE80211_CHAN_RADAR) && !(ch->band == NL80211_BAND_5GHZ && kk_m3c_5g >= 2))
+        g = "kanal DFS/RADAR (kk_m3c_5g < 2)";
+    else if (ch->band != NL80211_BAND_2GHZ && !(ch->band == NL80211_BAND_5GHZ && kk_m3c_5g >= 1))
+        g = "kanal 2,4 GHz degil (kk_m3c_5g = 0)";
     else if (!(ch->flags & IEEE80211_CHAN_NO_IR))
         g = "kanalda NO_IR yok (beklenmeyen regulatory)";
     if (OAL_PTR_NULL != g)

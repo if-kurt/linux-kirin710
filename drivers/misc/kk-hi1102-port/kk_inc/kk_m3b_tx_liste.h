@@ -142,6 +142,7 @@ static const char *kk_m3b_tx_izinli(unsigned int main_type, unsigned int sub_typ
 #define KK_SIFRE_TKIP		0x000FAC02u
 #define KK_SIFRE_CCMP		0x000FAC04u
 #define KK_M3C_BA_SYNC_BOY	32	/* dmac_ctx_action_event_stru 4.9 (WMMAC) duzeni; port dolgulu, BUILD_BUG_ON hmac_hcc_adapt.c */
+extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c (0/1/2) */
 
 static const char *kk_m3c_cfg(unsigned int id, const unsigned char *b, unsigned int ul, const char **sinif, int *gizli)
 {
@@ -242,7 +243,12 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			*sinif = "WLAN_CTX 10 JOIN_SET_REG";
 			if (pl != 56) return "JOIN_SET_REG boy";
 			if (!kk_m3c_bssid_mi(p)) return "JOIN_SET_REG BSSID onayli degil";
-			if (p[9] != 0 || !kk_tr_kanal(p[8], 0)) return "JOIN_SET_REG kanal 2,4 GHz TR degil";
+			if (p[9] == 0)
+				return kk_tr_kanal(p[8], 0) ? NULL : "JOIN_SET_REG kanal 2,4 GHz TR degil";
+			/* G75 W3: band 1 (5 GHz) yalniz kk_m3c_5g >= 1; DFS kanallari (52-64, 100-140) yalniz >= 2 (cfg80211 kapisiyla ayni).
+			 * mac_channel_stru {num, band, bandwidth, idx}: DFS bayragi tasimaz (4.9 ile ayni yapi, boy 56 degismez). */
+			if (p[9] != 1 || kk_m3c_5g < 1 || !kk_tr_kanal(p[8], 1)) return "JOIN_SET_REG kanal 5 GHz TR degil / 5 GHz kapali";
+			if (kk_m3c_5g < 2 && ((p[8] >= 52 && p[8] <= 64) || (p[8] >= 100 && p[8] <= 140))) return "JOIN_SET_REG DFS kanali (kk_m3c_5g < 2)";
 			return NULL;
 		case 26:	/* G75 (onayli, 4.9 davranisi): DSCR_OPT {durum (0/1)}; hmac_pkt_mem_opt_stat_reset,
 				 * tx uyarlayici hmac_hcc_tx_convert_event_to_netbuf_uint8 -> yuk 1 B (HCC toplam 4 B) */

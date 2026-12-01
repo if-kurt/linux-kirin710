@@ -188,6 +188,24 @@ int kk_m3b_msg_red(unsigned int val)
  * B1/B2 HCC tx kapısı. Her tx kayda geçer (ilk 48 B onaltılık; tarama isteği çözülür). Beyaz liste kk_m3b_tx_izinli()
  * (derleme zamanı tablo). Liste dışı -> kk_m3b_dur, gönderilmez.
  */
+#ifdef CONFIG_KK_HI1102_M3C
+/* G75 W3: 5 GHz anahtari (0 = yalniz 2,4 GHz [varsayilan, bugunku]; 1 = + 5 GHz DFS disi; 2 = + DFS kanallari).
+ * Ayni deger iki kapiyi birlikte acar: cfg80211 baglanma kapisi (wal_linux_cfg80211.c) ve HCC tx JOIN_SET_REG (kk_m3b_tx_liste.h).
+ * Kullanici alani (kk-wifi-yukle) /var/lib/kk-kok/wifi-bant5'ten wpa freq_list ile birlikte yazar; yalniz 0..2 kabul. */
+int kk_m3c_5g;
+static int kk_m3c_5g_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 2)
+		return -EINVAL;
+	*(int *)kp->arg = n;
+	pr_info("kk: m3c: 5 GHz anahtari %d (0 yalniz 2,4 / 1 + 5 GHz DFS disi / 2 + DFS)\n", n);
+	return 0;
+}
+static const struct kernel_param_ops kk_m3c_5g_ops = { .set = kk_m3c_5g_yaz, .get = param_get_int };
+core_param_cb(kk_m3c_5g, &kk_m3c_5g_ops, &kk_m3c_5g, 0644); /* sysfs: /sys/module/hi1102_plat/parameters/kk_m3c_5g (onek KBUILD_MODNAME) */
+#endif
 #include "kk_m3b_tx_liste.h"
 #ifdef CONFIG_KK_HI1102_M3C
 static atomic_t kk_m3c_izin = ATOMIC_INIT(0), kk_m3c_disi = ATOMIC_INIT(0);

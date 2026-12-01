@@ -323,8 +323,16 @@ static void dw_mci_hi3660_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 	 * wanted'a ulasan (gercek) saatte davranis eskisiyle ayni (GENCLK_DIV).
 	 */
 	priv->genclk_div = GENCLK_DIV;
-	if (actual < wanted && actual >= ios->clock)
-		priv->genclk_div = min_t(unsigned long, GENCLK_DIV,
+	/*
+	 * Kara Kutu G74 W1: ciu wanted'tan BUYUKSE de (sabit 202,752 MHz > 25 MHz * 8 = 200 MHz) bolucu
+	 * ciu/istenen'e gore secilir: bus_hz istenen saati ASMAZ. Aksi halde bus_hz = 25,344 MHz > 25 MHz olur,
+	 * dw_mmc CLKDIV=1 (cift bolme) uygular ve kart 12,672 MHz'de kalir (dw_mmc.c:1221-1229).
+	 * 25 MHz istek -> div 8 -> bus_hz 22,528 MHz (bypass). 50 MHz istek -> div 4 -> 40,55 MHz (div 3 -> 50,69 MHz
+	 * 50 MHz'i asar, CLKDIV=1 -> 25,3 MHz'e duser: kullanilmaz). 400 kHz / 3,2 MHz sonuclari ayni (396 kHz / 3,168 MHz).
+	 * Alan 4 bit (GPIO[11:8]): tavan 15. Gercek (ayarlanabilir) saatte actual == wanted: davranis eskisiyle ayni.
+	 */
+	if (actual != wanted && actual >= ios->clock)
+		priv->genclk_div = min_t(unsigned long, FIELD_MAX(GPIO_CLK_DIV_MASK),
 					 DIV_ROUND_UP(actual, ios->clock) - 1);
 
 	dw_mci_hs_set_timing(host, ios->timing, -1);

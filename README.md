@@ -21,7 +21,7 @@ Türkçe özet: Huawei P30 Lite (Kirin 710) kartını başsız (ekransız) çal�
 | cpuidle | PSCI CPU_SUSPEND via hvc; deepest state off by default and enabled from user space with a watchdog |
 | Wi-Fi (Hi1102, SDIO) | ROM loader, firmware download, station mode; associates (open / WPA2-PSK); SDIO clock on the PPLL0 path (25 MHz requested, 12.67 MHz card clock; about 2-4 MB/s over SSH); IPv4 internet works behind an L3 filter that rejects everything else |
 | zram | works (swap on RAM only) |
-| GPU (Mali-G51, Panfrost) | in the `birlesik-sdio25-gpu2c` variant: own power-domain driver (`kk-gpu2-pd`) with clock/reset read-back; Panfrost probes on demand, runs test jobs on the render node, and runtime PM (1 s autosuspend) powers the GPU off when idle; ACE-Lite I/O coherency (`dma-coherent`); on an MMU fault or job timeout a stop mode masks the interrupts and powers the GPU off through runtime PM; no Mesa user space tested yet |
+| GPU (Mali-G51, Panfrost) | in the `birlesik-sdio25-gpu2c` variant: own power-domain driver (`kk-gpu2-pd`) with clock/reset read-back; Panfrost probes on demand, and runtime PM (1 s autosuspend) powers the GPU off when idle; ACE-Lite I/O coherency (`dma-coherent`); on an MMU fault or job timeout a stop mode masks the interrupts and powers the GPU off through runtime PM. Verified with Mesa 22.3 (Debian 12): OpenGL ES 3.1 offscreen drawing (read back with glReadPixels) and a compute shader over 1M elements (bit-exact). Part of daily image 7, powered off when idle |
 | Display / DSS, audio, modem, camera, Bluetooth | not working (not ported) |
 | poweroff / halt | not available: the SoC hangs after "Power down" and the watchdog resets it; use reboot |
 | Panic | `panic=10`: reboots 10 s after a panic |

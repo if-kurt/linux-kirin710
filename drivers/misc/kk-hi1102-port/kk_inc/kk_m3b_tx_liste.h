@@ -288,7 +288,13 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			case 0xa0: *sinif = "MGMT DISASSOC"; break;
 			default: return "MGMT alt tip (probe/beacon/action/...) M3c listesinde degil";
 			}
-			return kk_m3c_adres(d, 1);
+			n = kk_m3c_adres(d, 1);
+			/* G76: connect gecisinde eski BSSID'ye TEK ayrilma cercevesi (kk_m3c_ayrilma.h; 4.9 hmac_config_connect) */
+			if (n && (fc == 0xc0 || fc == 0xa0) && kk_m3c_ayrilma_izin(d + KK_M3C_A1, d + KK_M3C_A2, d + KK_M3C_A3)) {
+				*sinif = fc == 0xc0 ? "MGMT DEAUTH (roam: eski BSSID, tek)" : "MGMT DISASSOC (roam: eski BSSID, tek)";
+				return NULL;
+			}
+			return n;
 		}
 		if (nest == KK_NEST_WLAN_CTX && nsub == 0) {	/* ACTION: yalnız BlockAck (3) */
 			*sinif = "ACTION BA";

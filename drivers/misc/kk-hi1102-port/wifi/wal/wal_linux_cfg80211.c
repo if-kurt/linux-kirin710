@@ -6568,7 +6568,10 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_connect(oal_wiphy_stru *pst_wiphy, oal_net_
         pst_sme->crypto.cipher_group, pst_sme->mfp, (unsigned)pst_sme->ie_len, pst_sme->bssid ? 0 : 1);
     n = wal_cfg80211_connect(pst_wiphy, pst_netdev, pst_sme);
     if (n)
+    {
         kk_m3c_bss_birak();	/* sonuc bildirimi gelmeyecek */
+        kk_m3c_ayrilma_iptal();	/* G76: gecis olmadi -> eski BSSID ayrilma hakki silinir */
+    }
     return n;
 }
 OAL_STATIC oal_int32 kk_wal_cfg80211_disconnect(oal_wiphy_stru *pst_wiphy, oal_net_device_stru *pst_netdev, oal_uint16 us_reason)

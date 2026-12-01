@@ -28,13 +28,16 @@
 #include <linux/spinlock.h>
 #include <linux/moduleparam.h>
 #include <linux/tcp.h>
+#include <linux/jiffies.h>
 #include "kk_m3b_kapi.h"
 #include "kk_m3b_log.h"
+#include "kk_m3c_ayrilma.h"
 
 static u8 kk_kendi[ETH_ALEN], kk_bssid[ETH_ALEN];
 static bool kk_kendi_var, kk_bssid_var;
 static struct net_device *kk_dev;
 static DEFINE_SPINLOCK(kk_m3c_kilit);
+static struct kk_ayr kk_ayr;	/* G76: roam'da eski BSSID'ye tek ayrilma cercevesi (kk_m3c_kilit altinda) */
 
 atomic_t kk_m3c_sayac[KK_M3C_S_SAYI];
 static struct kk_log_s kk_log_veri[KK_LOG_SLOT];	/* G61-4: veri DUSURULDU log hiz siniri (red turu basina) */
@@ -51,6 +54,7 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_RED_ETHERTYPE] = "red_ethertype", [KK_M3C_S_RED_IPV6] = "red_ipv6", [KK_M3C_S_RED_BASLIK] = "red_baslik",
 	[KK_M3C_S_RED_PARCA] = "red_parca", [KK_M3C_S_RED_PROTOKOL] = "red_protokol", [KK_M3C_S_RED_UDP] = "red_udp",
 	[KK_M3C_S_RED_ICMP] = "red_icmp", [KK_M3C_S_RED_HEDEF] = "red_hedef", [KK_M3C_S_RED_KAYNAK] = "red_kaynak",
+	[KK_M3C_S_ROAM_AYRILMA] = "roam_ayrilma",
 };
 
 void kk_m3c_say(int i)
@@ -80,13 +84,54 @@ void kk_m3c_kendi_mac(struct net_device *dev, const unsigned char *mac)
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
 }
 
+static unsigned long kk_ms(void)
+{
+	return (unsigned long)jiffies64_to_msecs(get_jiffies_64());
+}
+
 void kk_m3c_bssid_ayarla(const unsigned char *bssid)
+{
+	unsigned long f;
+	int hak;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	kk_ayr_gecis(&kk_ayr, kk_bssid, kk_bssid_var, bssid, kk_ms());	/* G76: eski -> yeni ise eskiye tek ayrilma hakki */
+	hak = kk_ayr.hak;
+	memcpy(kk_bssid, bssid, ETH_ALEN);
+	kk_bssid_var = is_valid_ether_addr(bssid);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	if (hak)
+		pr_info("kk: m3c: onayli BSSID degisti (connect gecisi): eski BSSID'ye %d ms icinde TEK ayrilma cercevesi izinli (BSSID basilmaz)\n",
+			KK_AYR_PENCERE_MS);
+}
+
+/* G76: tx kapisindan (DEAUTH/DISASSOC adres denetimi RED verdiginde) cagrilir; 1 = izin (hak tuketildi) */
+int kk_m3c_ayrilma_izin(const unsigned char *a1, const unsigned char *a2, const unsigned char *a3)
+{
+	unsigned long f, simdi = kk_ms(), gecen;
+	int r;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	gecen = simdi - kk_ayr.bas_ms;
+	r = kk_ayr_dene(&kk_ayr, a1, a2, a3, kk_kendi, kk_kendi_var, simdi);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	if (r == 0) {
+		kk_m3c_say(KK_M3C_S_ROAM_AYRILMA);
+		pr_info("kk: m3c: roam: eski BSSID'ye tek ayrilma cercevesi IZINLI (gecisten %lu ms sonra; toplam %d; BSSID basilmaz)\n",
+			gecen, atomic_read(&kk_m3c_sayac[KK_M3C_S_ROAM_AYRILMA]));
+		return 1;
+	}
+	if (r != -1)
+		pr_info("kk: m3c: roam: eski BSSID ayrilma hakki kullanilamadi (%s)\n", r == -2 ? "pencere doldu" : "adres uymuyor");
+	return 0;
+}
+
+void kk_m3c_ayrilma_iptal(void)
 {
 	unsigned long f;
 
 	spin_lock_irqsave(&kk_m3c_kilit, f);
-	memcpy(kk_bssid, bssid, ETH_ALEN);
-	kk_bssid_var = is_valid_ether_addr(bssid);
+	kk_ayr.hak = 0;
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
 }
 

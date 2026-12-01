@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Kara Kutu G72 GPU (yalniz sinama varyanti B): gpu2 DT'si + Mali dugumune YALNIZ dma-coherent.
+ * SoC tarafinda hicbir yazma eklenmez (pctrl/pmctrl/CCI yok); amac Panfrost'un GPU'yu koherans sayinca
+ * (pfdev->coherent) davranisini tek degisken olarak sinamaktir. Gunluk DTS ve gpu2 DTS degismez.
+ */
+#include "kirin710-huawei-marie-birlesik-sdio25-gpu2.dts"
+
+&gpu {
+	dma-coherent;
+};

@@ -410,7 +410,10 @@ static int panfrost_device_runtime_resume(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 
-	/* GPU-2: DUR sonrasi yeniden guc acilmaz (guc alani zaten kapali/kapaniyor) */
+	/*
+	 * GPU-2: DUR sonrasi yeniden guc acilmaz; MMIO yok. genpd_runtime_resume once alani acar (power_on), bu hata
+	 * yolunda err_stop/err_poweroff genpd_power_off(one_dev_on) ile alani yeniden kapatir.
+	 */
 	if (panfrost_kk_dur_aktif(pfdev))
 		return -EIO;
 
@@ -432,6 +435,7 @@ static int panfrost_device_runtime_suspend(struct device *dev)
 	panfrost_mmu_suspend_irq(pfdev);
 	panfrost_gpu_suspend_irq(pfdev);
 	panfrost_gpu_power_off(pfdev);
+	panfrost_kk_dur_kapandi(pfdev);
 
 	return 0;
 }

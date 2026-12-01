@@ -144,7 +144,7 @@ struct panfrost_device {
 	} reset;
 
 	atomic_t kk_dur;
-	struct work_struct kk_dur_work;
+	atomic_t kk_dur_log;
 
 	struct mutex shrinker_lock;
 	struct list_head shrinker_list;

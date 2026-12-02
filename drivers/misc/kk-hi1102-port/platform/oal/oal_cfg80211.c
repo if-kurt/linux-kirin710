@@ -662,6 +662,7 @@ oal_uint32  oal_cfg80211_connect_result(
     }
     cfg80211_connect_bss(pst_net_device, puc_bssid, kb, puc_req_ie, ul_req_ie_len, puc_resp_ie, ul_resp_ie_len, us_status,
                          en_gfp, NL80211_TIMEOUT_UNSPECIFIED);
+    kk_m3c_baglanti_sonucu();	/* G77: baglanma bitti (basarili ya da degil) */
     return OAL_SUCC;
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,34))
     cfg80211_connect_result(pst_net_device, puc_bssid, puc_req_ie,ul_req_ie_len,
@@ -707,7 +708,13 @@ oal_uint32  oal_cfg80211_disconnected(
                     oal_uint32                  ul_ie_len,
                     oal_gfp_enum_uint8          en_gfp)
 {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4,4,0))
+#if defined(CONFIG_KK_HI1102_M3C)
+    /* G77: bizim ayrilmamizin (disconnect op -> KICK_USER) bildirimi yerel gider; wpa beklenen yerel ayrilmayi yok sayar
+     * (driver_nl80211_event.c mlme_event_disconnect, ignore_next_local_disconnect) ve yeniden baglanma bozulmaz.
+     * AP / surucu kaynakli ayrilma eskisi gibi locally_generated = 0. */
+    cfg80211_disconnected(pst_net_device, us_reason, puc_ie, ul_ie_len, kk_m3c_ayrilma_bildirimi(), en_gfp);
+    return OAL_SUCC;
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4,4,0))
     cfg80211_disconnected(pst_net_device,us_reason, puc_ie, ul_ie_len, 0,en_gfp);
     return OAL_SUCC;
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,34))

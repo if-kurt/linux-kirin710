@@ -231,7 +231,12 @@ static int sdio_read_cccr(struct mmc_card *card, u32 ocr)
 			if (ret)
 				goto out;
 
-			if (data & SDIO_INTERRUPT_EXT_SAI) {
+			/*
+			 * Kara Kutu G79: SDIO-yalniz host'ta asenkron kesme (CCCR 0x16 EAI) ACILMAZ: 4.9 bu yazmayi yapmaz
+			 * (kart 4.9'daki gibi calisir; enable_async_irq'yi yalniz mtk-sd kullanir) ve suzgec listesinde yoktur.
+			 * G79 3B ilk denemesi: yazma reddi sdio_read_cccr'i dusurdu, CMD11 sonrasi kart birakildi.
+			 */
+			if ((data & SDIO_INTERRUPT_EXT_SAI) && !card->host->kk_sdio) {
 				data |= SDIO_INTERRUPT_EXT_EAI;
 				ret = mmc_io_rw_direct(card, 1, 0, SDIO_CCCR_INTERRUPT_EXT,
 						       data, NULL);

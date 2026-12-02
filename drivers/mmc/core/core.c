@@ -137,10 +137,32 @@ EXPORT_SYMBOL(mmc_command_done);
  *	MMC drivers should call this function when they have completed
  *	their processing of a request.
  */
+/*
+ * Kara Kutu G79 Wi-Fi-2: SDIO-yalniz host'ta kart varken komut/veri CRC (-EILSEQ) ve zaman asimi (-ETIMEDOUT) sayaci.
+ * Kart tanima oncesi (CMD5/CMD8 zaman asimi normal) sayilmaz; ayar komutu (CMD19/21) sayilmaz. Salt okunur parametre.
+ */
+static unsigned int kk_sdio_crc, kk_sdio_zaman;
+module_param_named(kk_sdio_crc, kk_sdio_crc, uint, 0444);
+module_param_named(kk_sdio_zaman, kk_sdio_zaman, uint, 0444);
+
+static void kk_sdio_hata_say(struct mmc_host *host, struct mmc_request *mrq)
+{
+	int ce = mrq->cmd->error, de = mrq->data ? mrq->data->error : 0;
+
+	if (!host->kk_sdio || !host->card || mmc_op_tuning(mrq->cmd->opcode))
+		return;
+	if (ce == -EILSEQ || de == -EILSEQ)
+		WRITE_ONCE(kk_sdio_crc, kk_sdio_crc + 1);
+	else if (ce == -ETIMEDOUT || de == -ETIMEDOUT)
+		WRITE_ONCE(kk_sdio_zaman, kk_sdio_zaman + 1);
+}
+
 void mmc_request_done(struct mmc_host *host, struct mmc_request *mrq)
 {
 	struct mmc_command *cmd = mrq->cmd;
 	int err = cmd->error;
+
+	kk_sdio_hata_say(host, mrq);	/* G79 */
 
 	/* Flag re-tuning needed on CRC errors */
 	if (!mmc_op_tuning(cmd->opcode) &&
@@ -491,8 +513,9 @@ static int kk_mmc_kip(struct mmc_host *host, bool dt_sdio)
  *   CMD53: yalnız fn1, adres 0x00 (FIFO), sabit adres (OP b26 = 0)   (H6)
  * Listede olmayan her SDIO yazması (fn >= 2, CCCR 0x04 IENx, 0x13 SPEED, 0x15/0x16, FBR/CIS'in geri kalanı, fn1'in
  * diğer adresleri, artan adresli CMD53 yazması) RED. Tasarım: work/g47/wifi-m2/TASARIM-M2.md §4-5.2.
+ * G79: CCCR 0x13 SPEED yalnız host HS cap'i varken (mmc_core.kk_sdio_kip=1), değer ⊆ 0x03 (EHS).
  */
-static const char *kk_mmc_sdio_yazma(u32 op, u32 arg)
+static const char *kk_mmc_sdio_yazma(struct mmc_host *host, u32 op, u32 arg)
 {
 	u32 fn = (arg >> 28) & 7, adr = (arg >> 9) & 0x1FFFF, v = arg & 0xFF;
 
@@ -505,6 +528,12 @@ static const char *kk_mmc_sdio_yazma(u32 op, u32 arg)
 		case 0x02:  return (v & ~0x02u) ? "sdio: CMD52 IOEx deger" : NULL;
 		case 0x06:  return (v & ~0x0Fu) ? "sdio: CMD52 ABORT deger" : NULL;
 		case 0x07:  return (v & 0x03u) != 0x02 ? "sdio: CMD52 BIC deger" : NULL;
+		/* G79 Wi-Fi-2 (G74 W2): CCCR 0x13 SPEED yalniz host'ta HS cap'i varken (sdio.c kk_sdio_kip=1 acar; DT'de yok).
+		 * Izinli deger v & ~0x03 == 0: b0 SHS salt okunur (okunan geri yazilir), b1 EHS. BSS[3:1] b2/b3 ve ust bitler RED. */
+		case 0x13:
+			if (!(host->caps & MMC_CAP_SD_HIGHSPEED))
+				return "sdio: CMD52 SPEED (HS kapali)";
+			return (v & ~0x03u) ? "sdio: CMD52 SPEED deger" : NULL;
 		case 0x110: return v != 0x00 ? "sdio: CMD52 FBR1 blok deger" : NULL;
 		case 0x111: return v != 0x02 ? "sdio: CMD52 FBR1 blok deger" : NULL;
 		case 0xF0:  return v != 0x00 ? "sdio: CMD52 0xF0 deger" : NULL;
@@ -553,7 +582,7 @@ static const char *kk_mmc_neden_sdio(struct mmc_host *host, struct mmc_request *
 		if (!kart && (arg & (7u << 28)))
 			return "sdio: CMD52 kart yokken fn != 0";
 		if (arg & BIT(31))		/* G48 O9: yazma listesi */
-			return kk_mmc_sdio_yazma(52, arg) ?: (data ? "sdio: beklenmeyen veri" : NULL);
+			return kk_mmc_sdio_yazma(host, 52, arg) ?: (data ? "sdio: beklenmeyen veri" : NULL);
 		break;
 	case 53:	/* IO_RW_EXTENDED */
 		if (!kart)
@@ -563,7 +592,7 @@ static const char *kk_mmc_neden_sdio(struct mmc_host *host, struct mmc_request *
 		if (arg & BIT(31)) {
 			if (!(data->flags & MMC_DATA_WRITE) || (data->flags & MMC_DATA_READ))
 				return "sdio: CMD53 yon (yazma)";
-			return kk_mmc_sdio_yazma(53, arg);	/* G48 O9 */
+			return kk_mmc_sdio_yazma(host, 53, arg);	/* G48 O9 */
 		} else {
 			if (!(data->flags & MMC_DATA_READ) || (data->flags & MMC_DATA_WRITE))
 				return "sdio: CMD53 yon (okuma)";

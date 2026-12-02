@@ -429,6 +429,11 @@ struct mmc_host {
 	unsigned int		kk_blocked;	/* reddedilen istek sayısı */
 	bool			kk_strict;	/* G29: katı mod (no-sd ya da kart eMMC); hiç kapanmaz */
 	bool			kk_sdio;	/* G44: SDIO-yalnız host (core.c kk_mmc_kip); katı mod her zaman önce gelir */
+	/* G79 Wi-Fi-2: SDIO kipi (sdio.c kk_sdio_kip_uygula). DT'nin caps/f_max'i ilk mmc_attach_sdio'da bir kez saklanır,
+	 * her attach'ta oradan yeniden kurulur (kip 0 = DT aynen). */
+	bool			kk_dt_kayit;
+	u32			kk_dt_caps;
+	u32			kk_dt_f_max;
 #ifdef CONFIG_KK_EMMC_YAZMA
 	/* G46 (G45 tasarımı): eMMC yazma penceresi, sektör [kk_yaz_bas, kk_yaz_son). Yalnız katı + DT "no-sd"
 	 * host'ta (QEMU sınama derlemesinde SD host'ta da), mmc_start_host'ta DT "karakutu,yazma-araligi"ndan
@@ -538,6 +543,7 @@ void mmc_free_host(struct mmc_host *);
 void mmc_of_parse_clk_phase(struct device *dev,
 			    struct mmc_clk_phase_map *map);
 int mmc_of_parse(struct mmc_host *host);
+int kk_sdio_etkin_oku(void);	/* Kara Kutu G79: drivers/mmc/core/sdio.c, etkin SDIO kipi (0/1) */
 int mmc_of_parse_voltage(struct mmc_host *host, u32 *mask);
 
 static inline void *mmc_priv(struct mmc_host *host)

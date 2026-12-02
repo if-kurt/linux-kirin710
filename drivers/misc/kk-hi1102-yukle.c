@@ -1247,12 +1247,15 @@ static noinline int kk_h_a10(struct kk_h *h)
  * fiili kart saati 12,672 MHz). Başka değer -> DUR.
  */
 #define KK_H_A0_SAAT_SDIO25	25000000u
+#define KK_H_A0_SAAT_SDIO_HS	50000000u	/* G79: HS istegi (fiili 40,55 MHz); yalniz mmc_core.kk_sdio_etkin == 1 iken */
 static bool kk_h_a0_saat_ok(u32 saat)
 {
 	if (saat == 400000 || saat == 3200000)
 		return true;
 #if IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25)
 	if (saat == KK_H_A0_SAAT_SDIO25)
+		return true;
+	if (saat == KK_H_A0_SAAT_SDIO_HS && kk_sdio_etkin_oku() == 1)
 		return true;
 #endif
 	return false;
@@ -1299,7 +1302,7 @@ static int kk_h_a0(struct kk_h *h)
 		neden = "fn1'e surucu bagli";
 #endif
 	else if (!kk_h_a0_saat_ok(k.saat) || k.genislik_bit != 4)	/* G62: 3,2 MHz; G62-3b: sdio25'te 25 MHz istegi */
-		neden = IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25) ? "ios 400000/3200000/25000000 Hz 4 bit degil" :
+		neden = IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25) ? "ios 400000/3200000/25000000(/50000000 HS) Hz 4 bit degil" :
 			"ios 400000/3200000 Hz 4 bit degil";
 	else if (k.filtre_reddi)
 		neden = "G44 filtre reddi 0 degil";

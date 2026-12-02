@@ -394,6 +394,77 @@ out:
 /*
  * Test if the card supports high-speed mode and, if so, switch to it.
  */
+/*
+ * Kara Kutu G79 Wi-Fi-2: SDIO kipi. mmc_core.kk_sdio_kip kullanici alanindan (kk-wifi-yukle, /var/lib/kk-kok/wifi-sdio)
+ * kart taranmadan ONCE yazilir; yalniz SDIO-yalniz host (host->kk_sdio) icin, her mmc_attach_sdio basinda uygulanir:
+ *   0 = DT aynen (bugunku: max-frequency 25 MHz, HS yok; fiili 22,528 MHz) - caps/f_max DT'den geri kurulur;
+ *   1 = HS: MMC_CAP_SD_HIGHSPEED + f_max 50 MHz -> CCCR 0x13 EHS (core.c suzgeci yalniz bu cap varken izin verir),
+ *       saat istegi 50 MHz, dw_mmc-k3 bolucusuyle fiili 40,55 MHz (ciu 202,752 / 5).
+ * HS gecisi (EHS yazmasi) basarisizsa bir kez geri cekilir: EHS temizlenir, caps/f_max DT'ye doner, kart ayni acilista
+ * 25 MHz'de devam eder (kk_sdio_hs_hata++). Etkin kip: kk_sdio_etkin (0/1). Deger disi yazma -EINVAL.
+ */
+#define KK_SDIO_HS_HZ	50000000u
+static int kk_sdio_kip;
+static int kk_sdio_kip_set(const char *val, const struct kernel_param *kp)
+{
+	int v, r = kstrtoint(val, 0, &v);
+
+	if (r)
+		return r;
+	if (v < 0 || v > 1)
+		return -EINVAL;
+	WRITE_ONCE(kk_sdio_kip, v);
+	return 0;
+}
+static const struct kernel_param_ops kk_sdio_kip_ops = {
+	.set = kk_sdio_kip_set,
+	.get = param_get_int,
+};
+module_param_cb(kk_sdio_kip, &kk_sdio_kip_ops, &kk_sdio_kip, 0644);
+MODULE_PARM_DESC(kk_sdio_kip, "Kara Kutu G79: SDIO kipi 0 = DT (25 MHz), 1 = HS (50 MHz istek); bir sonraki kart taramasinda uygulanir");
+static int kk_sdio_etkin;
+module_param_named(kk_sdio_etkin, kk_sdio_etkin, int, 0444);
+/* kk-hi1102-yukle A0: 50 MHz saat istegi yalniz HS gercekten etkinken kabul edilir */
+int kk_sdio_etkin_oku(void)
+{
+	return READ_ONCE(kk_sdio_etkin);
+}
+EXPORT_SYMBOL_GPL(kk_sdio_etkin_oku);
+static int kk_sdio_hs_hata;
+module_param_named(kk_sdio_hs_hata, kk_sdio_hs_hata, int, 0444);
+
+static void kk_sdio_kip_uygula(struct mmc_host *host)
+{
+	int kip = READ_ONCE(kk_sdio_kip);
+
+	if (!host->kk_sdio)
+		return;
+	if (!host->kk_dt_kayit) {
+		host->kk_dt_caps = host->caps;
+		host->kk_dt_f_max = host->f_max;
+		host->kk_dt_kayit = true;
+	}
+	host->caps = host->kk_dt_caps;
+	host->f_max = host->kk_dt_f_max;
+	kk_sdio_etkin = 0;
+	if (kip == 1) {
+		host->caps |= MMC_CAP_SD_HIGHSPEED;
+		host->f_max = max(host->f_max, KK_SDIO_HS_HZ);
+	}
+	pr_info("%s: kk: sdio: kip=%d caps=0x%08x f_max=%u (DT caps=0x%08x f_max=%u)\n", mmc_hostname(host), kip,
+		host->caps, host->f_max, host->kk_dt_caps, host->kk_dt_f_max);
+}
+
+/* G79: HS geri cekilmesi: caps/f_max DT'ye (kip 0) doner; suzgec bundan sonra CCCR 0x13 yazmasina izin vermez */
+static void kk_sdio_dt_don(struct mmc_host *host)
+{
+	if (host->kk_sdio && host->kk_dt_kayit) {
+		host->caps = host->kk_dt_caps;
+		host->f_max = host->kk_dt_f_max;
+	}
+	kk_sdio_etkin = 0;
+}
+
 static int mmc_sdio_switch_hs(struct mmc_card *card, int enable)
 {
 	int ret;
@@ -873,10 +944,32 @@ try_again:
 		/*
 		 * Switch to high-speed (if supported).
 		 */
+		/* G79: HS'yi bu kip actiysa (DT'de yok) kk_hs; sonucu ne olursa olsun kaydedilir */
+		bool kk_hs = host->kk_sdio && host->kk_dt_kayit && (host->caps & MMC_CAP_SD_HIGHSPEED) &&
+			     !(host->kk_dt_caps & MMC_CAP_SD_HIGHSPEED);
+
 		err = sdio_enable_hs(card);
-		if (err > 0)
+		if (kk_hs)
+			pr_info("%s: kk: sdio: hs: kart_shs=%d sonuc=%d cis_max_dtr=%u\n", mmc_hostname(host),
+				card->cccr.high_speed, err, card->cis.max_dtr);
+		if (err > 0) {
 			mmc_set_timing(card->host, MMC_TIMING_SD_HS);
-		else if (err)
+			if (kk_hs)
+				kk_sdio_etkin = 1;
+		} else if (kk_hs && !err) {
+			/* G79: kart SHS bildirmiyor: HS yok; f_max DT'ye (25 MHz) doner, varsayilan hizda 25 MHz'i asmaz */
+			pr_warn("%s: kk: sdio: hs YOK (kart SHS bildirmiyor): 25 MHz (DT) ile devam\n", mmc_hostname(host));
+			kk_sdio_dt_don(host);
+		} else if (kk_hs) {
+			/* G79: EHS yazmasi/okumasi basarisiz: EHS'yi temizle (cap hala acik), sonra DT'ye don */
+			kk_sdio_hs_hata++;
+			pr_warn("%s: kk: sdio: hs BASARISIZ (err %d): EHS temizleniyor, 25 MHz (DT) ile devam\n",
+				mmc_hostname(host), err);
+			err = mmc_sdio_switch_hs(card, false);
+			kk_sdio_dt_don(host);
+			if (err < 0)
+				goto remove;
+		} else if (err)
 			goto remove;
 
 		/*
@@ -1222,6 +1315,7 @@ int mmc_attach_sdio(struct mmc_host *host)
 		return err;
 
 	mmc_attach_bus(host, &mmc_sdio_ops);
+	kk_sdio_kip_uygula(host);	/* G79 */
 	if (host->ocr_avail_sdio)
 		host->ocr_avail = host->ocr_avail_sdio;
 

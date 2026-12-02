@@ -31,13 +31,18 @@
 #include <linux/jiffies.h>
 #include "kk_m3b_kapi.h"
 #include "kk_m3b_log.h"
-#include "kk_m3c_ayrilma.h"
+#include "kk_m3c_gecis.h"
 
-static u8 kk_kendi[ETH_ALEN], kk_bssid[ETH_ALEN];
-static bool kk_kendi_var, kk_bssid_var;
+static u8 kk_kendi[ETH_ALEN];
+static bool kk_kendi_var;
 static struct net_device *kk_dev;
 static DEFINE_SPINLOCK(kk_m3c_kilit);
-static struct kk_ayr kk_ayr;	/* G76: roam'da eski BSSID'ye tek ayrilma cercevesi (kk_m3c_kilit altinda) */
+/* G77: onayli BSSID + gecis durumu + bayat penceresi (kk_m3c_gecis.h; kk_m3c_kilit altinda) */
+static struct kk_gecis kk_g;
+#define kk_bssid	kk_g.onay
+#define kk_bssid_var	kk_g.onay_var
+static struct kk_log_s kk_log_bayat;	/* bayat veri DUSURULDU kaydi: ilk 10, sonra dakikada 1 */
+const char kk_m3c_dusur_neden[] = "bayat veri cercevesi (eski BSSID, pencere ici): DUSURULDU";
 
 atomic_t kk_m3c_sayac[KK_M3C_S_SAYI];
 static struct kk_log_s kk_log_veri[KK_LOG_SLOT];	/* G61-4: veri DUSURULDU log hiz siniri (red turu basina) */
@@ -54,7 +59,7 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_RED_ETHERTYPE] = "red_ethertype", [KK_M3C_S_RED_IPV6] = "red_ipv6", [KK_M3C_S_RED_BASLIK] = "red_baslik",
 	[KK_M3C_S_RED_PARCA] = "red_parca", [KK_M3C_S_RED_PROTOKOL] = "red_protokol", [KK_M3C_S_RED_UDP] = "red_udp",
 	[KK_M3C_S_RED_ICMP] = "red_icmp", [KK_M3C_S_RED_HEDEF] = "red_hedef", [KK_M3C_S_RED_KAYNAK] = "red_kaynak",
-	[KK_M3C_S_ROAM_AYRILMA] = "roam_ayrilma",
+	[KK_M3C_S_CONNECT_BAGLIYKEN] = "connect_bagliyken", [KK_M3C_S_BAYAT_VERI] = "bayat_veri",
 };
 
 void kk_m3c_say(int i)
@@ -89,50 +94,90 @@ static unsigned long kk_ms(void)
 	return (unsigned long)jiffies64_to_msecs(get_jiffies_64());
 }
 
-void kk_m3c_bssid_ayarla(const unsigned char *bssid)
+/* G77 gecis kapisi (kk_m3c_gecis.h). BSSID hicbir satirda basilmaz. */
+int kk_m3c_baglan_karar(const unsigned char *bssid, int cfg_bagli)
 {
 	unsigned long f;
-	int hak;
+	int r, onceki, bayat;
 
+	if (!is_valid_ether_addr(bssid))
+		return -EINVAL;
 	spin_lock_irqsave(&kk_m3c_kilit, f);
-	kk_ayr_gecis(&kk_ayr, kk_bssid, kk_bssid_var, bssid, kk_ms());	/* G76: eski -> yeni ise eskiye tek ayrilma hakki */
-	hak = kk_ayr.hak;
-	memcpy(kk_bssid, bssid, ETH_ALEN);
-	kk_bssid_var = is_valid_ether_addr(bssid);
+	onceki = kk_g.onay_var;
+	bayat = kk_g.bayat.var;
+	r = kk_gecis_connect(&kk_g, bssid, cfg_bagli, kk_ms());
+	bayat = !bayat && kk_g.bayat.var;	/* bu cagri eski onayi bayat penceresine gecirdi mi (degistirilen) */
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
-	if (hak)
-		pr_info("kk: m3c: onayli BSSID degisti (connect gecisi): eski BSSID'ye %d ms icinde TEK ayrilma cercevesi izinli (BSSID basilmaz)\n",
-			KK_AYR_PENCERE_MS);
-}
-
-/* G76: tx kapisindan (DEAUTH/DISASSOC adres denetimi RED verdiginde) cagrilir; 1 = izin (hak tuketildi) */
-int kk_m3c_ayrilma_izin(const unsigned char *a1, const unsigned char *a2, const unsigned char *a3)
-{
-	unsigned long f, simdi = kk_ms(), gecen;
-	int r;
-
-	spin_lock_irqsave(&kk_m3c_kilit, f);
-	gecen = simdi - kk_ayr.bas_ms;
-	r = kk_ayr_dene(&kk_ayr, a1, a2, a3, kk_kendi, kk_kendi_var, simdi);
-	spin_unlock_irqrestore(&kk_m3c_kilit, f);
-	if (r == 0) {
-		kk_m3c_say(KK_M3C_S_ROAM_AYRILMA);
-		pr_info("kk: m3c: roam: eski BSSID'ye tek ayrilma cercevesi IZINLI (gecisten %lu ms sonra; toplam %d; BSSID basilmaz)\n",
-			gecen, atomic_read(&kk_m3c_sayac[KK_M3C_S_ROAM_AYRILMA]));
+	if (r) {
+		kk_m3c_say(KK_M3C_S_CONNECT_BAGLIYKEN);
+		pr_info("kk: m3c: bagliyken connect (cfg80211 bagli %d) -> -EALREADY; kapi/surucu degismez, wpa ayrilip yeniden baglanir (toplam %d)\n",
+			cfg_bagli, atomic_read(&kk_m3c_sayac[KK_M3C_S_CONNECT_BAGLIYKEN]));
 		return 1;
 	}
-	if (r != -1)
-		pr_info("kk: m3c: roam: eski BSSID ayrilma hakki kullanilamadi (%s)\n", r == -2 ? "pencere doldu" : "adres uymuyor");
+	if (onceki)
+		pr_info("kk: m3c: onayli BSSID bagli degilken yenilendi%s\n",
+			bayat ? " (eskisi bayat veri penceresine gecti)" : "");
 	return 0;
 }
 
-void kk_m3c_ayrilma_iptal(void)
+void kk_m3c_baglan_iptal(void)
 {
 	unsigned long f;
 
 	spin_lock_irqsave(&kk_m3c_kilit, f);
-	kk_ayr.hak = 0;
+	kk_gecis_connect_hata(&kk_g);
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+}
+
+void kk_m3c_ayrildi(void)
+{
+	unsigned long f;
+	int onceki;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	onceki = kk_g.onay_var;
+	kk_gecis_ayrildi(&kk_g, kk_ms());
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	pr_info("kk: m3c: ayrilma tamam: onayli BSSID %s (bayat veri penceresi %d ms)\n", onceki ? "birakildi" : "zaten yoktu",
+		KK_BAYAT_PENCERE_MS);
+}
+
+void kk_m3c_baglanti_sonucu(void)
+{
+	unsigned long f;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	kk_gecis_sonuc(&kk_g);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+}
+
+int kk_m3c_ayrilma_bildirimi(void)
+{
+	unsigned long f;
+	int y;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	y = kk_gecis_ayrilma_bildirimi(&kk_g);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	pr_info("kk: m3c: surucu ayrilma bildirdi: %s\n", y ? "yerel (bizim ayrilmamiz)" : "AP / surucu kaynakli");
+	return y;
+}
+
+int kk_m3c_bayat_veri(const unsigned char *a1, const unsigned char *a2)
+{
+	unsigned long f, gecen;
+	int r, n, bast;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	r = kk_bayat_dene(&kk_g.bayat, a1, a2, kk_kendi, kk_kendi_var, kk_ms(), &gecen);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	if (r)
+		return 0;
+	n = atomic_inc_return(&kk_m3c_sayac[KK_M3C_S_BAYAT_VERI]);
+	if (kk_log_izin(&kk_log_bayat, 10, KK_LOG_ARALIK_S, &bast))
+		pr_info("kk: m3c: bayat veri DUSURULDU #%d: eski BSSID'ye (birakildiktan %lu ms sonra); havaya cikmaz (BSSID basilmaz; +%d satir bastirildi)\n",
+			n, gecen, bast);
+	return 1;
 }
 
 /* 0: a1 = onaylı BSSID ve a2 = kendi MAC (a3 NULL değilse a3 = BSSID); ayrıca *a1_bssid / *a2_kendi */

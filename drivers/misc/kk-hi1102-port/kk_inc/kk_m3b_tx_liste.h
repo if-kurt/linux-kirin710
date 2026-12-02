@@ -288,13 +288,9 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			case 0xa0: *sinif = "MGMT DISASSOC"; break;
 			default: return "MGMT alt tip (probe/beacon/action/...) M3c listesinde degil";
 			}
-			n = kk_m3c_adres(d, 1);
-			/* G76: connect gecisinde eski BSSID'ye TEK ayrilma cercevesi (kk_m3c_ayrilma.h; 4.9 hmac_config_connect) */
-			if (n && (fc == 0xc0 || fc == 0xa0) && kk_m3c_ayrilma_izin(d + KK_M3C_A1, d + KK_M3C_A2, d + KK_M3C_A3)) {
-				*sinif = fc == 0xc0 ? "MGMT DEAUTH (roam: eski BSSID, tek)" : "MGMT DISASSOC (roam: eski BSSID, tek)";
-				return NULL;
-			}
-			return n;
+			/* G77: G76'nin roam tek ayrilma cercevesi izni kaldirildi (bagliyken connect artik -EALREADY; ayrilma
+			 * cercevesi disconnect yolunda onayli BSSID'ye gider). Eski BSSID'ye yonetim cercevesi -> RED -> DUR. */
+			return kk_m3c_adres(d, 1);
 		}
 		if (nest == KK_NEST_WLAN_CTX && nsub == 0) {	/* ACTION: yalnız BlockAck (3) */
 			*sinif = "ACTION BA";
@@ -308,6 +304,11 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			if ((d[KK_M3C_FC + 1] & 3) != 1) return "HOST_DRX ToDS/FromDS != 1/0";
 			if (d[KK_M3C_FC + 1] & 0x40) return "HOST_DRX Protected biti (host sifrelemez)";
 			n = kk_m3c_adres(d, 0);
+			/* G77: birakilan / degistirilen onayli BSSID'ye pencere ici veri (a1 = eski, a2 = kendi) -> DUSUR (DUR degil) */
+			if (n && kk_m3c_bayat_veri(d + KK_M3C_A1, d + KK_M3C_A2)) {
+				*sinif = "HOST_DRX bayat (eski BSSID)";
+				return kk_m3c_dusur_neden;
+			}
 			if (n) return n;
 			if (gl < 8 || g[0] != 0xaa || g[1] != 0xaa || g[2] != 0x03 || g[3] || g[4] || g[5])
 				return "HOST_DRX LLC/SNAP degil (A-MSDU / ham)";

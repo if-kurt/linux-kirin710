@@ -30,18 +30,23 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
        /* G60-2: veri RED turleri (xmit suzgeci; toplami veri_red'e esit) */
        KK_M3C_S_RED_DUR, KK_M3C_S_RED_KISA, KK_M3C_S_RED_MAC, KK_M3C_S_RED_ETHERTYPE, KK_M3C_S_RED_IPV6, KK_M3C_S_RED_BASLIK,
        KK_M3C_S_RED_PARCA, KK_M3C_S_RED_PROTOKOL, KK_M3C_S_RED_UDP, KK_M3C_S_RED_ICMP, KK_M3C_S_RED_HEDEF, KK_M3C_S_RED_KAYNAK,
-       /* G76: roam'da eski BSSID'ye izin verilen tek ayrilma cercevesi (kk_m3c_ayrilma.h) */
-       KK_M3C_S_ROAM_AYRILMA,
+       /* G77 (kk_m3c_gecis.h): bagliyken connect -> -EALREADY; eski BSSID'ye pencere ici veri cercevesi -> DUSURULDU */
+       KK_M3C_S_CONNECT_BAGLIYKEN, KK_M3C_S_BAYAT_VERI,
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
 int kk_m3c_sayac_yaz(char *b, int boy);
 void kk_m3c_kendi_mac(struct net_device *dev, const unsigned char *mac);
-void kk_m3c_bssid_ayarla(const unsigned char *bssid);
 int kk_m3c_adres_denetle(const unsigned char *a1, const unsigned char *a2, const unsigned char *a3);
 int kk_m3c_bssid_mi(const unsigned char *a);
-/* G76: 1 = bu DEAUTH/DISASSOC connect gecisindeki tek eski-BSSID ayrilma cercevesi (hak tuketilir, sayilir, kayda gecer) */
-int kk_m3c_ayrilma_izin(const unsigned char *a1, const unsigned char *a2, const unsigned char *a3);
-void kk_m3c_ayrilma_iptal(void);
+/* G77 gecis kapisi (kk_m3c_gecis.h): connect kapisi 1 = bagliyken (-EALREADY, durum degismez), 0 = kabul (onay = bssid) */
+int kk_m3c_baglan_karar(const unsigned char *bssid, int cfg_bagli);
+void kk_m3c_baglan_iptal(void);		/* kabul edilen connect surucude hemen basarisiz */
+void kk_m3c_ayrildi(void);		/* disconnect op basarili: onay birakilir (bayat penceresi) */
+void kk_m3c_baglanti_sonucu(void);	/* surucu connect sonucu bildirdi */
+int kk_m3c_ayrilma_bildirimi(void);	/* surucu ayrilma bildirdi: 1 = yerel (bizim ayrilmamiz) */
+/* HCC kapisi: 1 = bayat veri cercevesi (eski BSSID, pencere ici; sayilir, hiz sinirli kayit) -> dusur, DUR yok */
+int kk_m3c_bayat_veri(const unsigned char *a1, const unsigned char *a2);
+extern const char kk_m3c_dusur_neden[];	/* kk_m3c_tx_izinli bu isaretciyi donerse: DUSUR (RED/DUR degil) */
 const char *kk_m3c_l3_izinli(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, int *sinif);
 int kk_m3c_veri_suz(struct sk_buff *skb, struct net_device *dev);
 const char *kk_m3c_mac_kaynak(void);

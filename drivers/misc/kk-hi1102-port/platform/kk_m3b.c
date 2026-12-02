@@ -245,6 +245,11 @@ int kk_m3b_tx_kapi(unsigned int main_type, unsigned int sub_type, unsigned int e
 		const u8 *b = pay;
 
 		n3 = kk_m3c_tx_izinli(ext_len, pay, pay_len, &sinif, &gizli);
+		/* G77: bayat veri cercevesi (eski BSSID, pencere ici): gonderilmez, DUR yok. Kapi hcc_tx'in basinda (kuyruk ve akis
+		 * denetimi sayaclarindan once); -EIO -> hcc_tx -OAL_EIO -> hmac_hcc_tx_netbuf netbuf'u serbest birakir (SUCC doner).
+		 * Sayac ve hiz sinirli kayit kk_m3c_bayat_veri'de. */
+		if (n3 == kk_m3c_dusur_neden)
+			return -EIO;
 		if (!n3) {
 			n = atomic_inc_return(&kk_m3c_izin);
 			atomic_inc(&kk_m3b_tx_izin);

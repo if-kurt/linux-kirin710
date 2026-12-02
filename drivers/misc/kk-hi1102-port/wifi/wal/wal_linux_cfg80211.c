@@ -6447,7 +6447,7 @@ extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c */
    (b) kanal 2,4 GHz (M3c-1), RADAR (DFS) / DISABLED degil; NO_IR bayragi korunur (self-managed, beacon ipucu yok);
    (c) yalniz acik sistem (OPEN / AUTOMATIC), WEP yok, MFP yok; guvenlik ya yok (acik ag) ya da yalniz WPA2-PSK + CCMP
        (grup CCMP/TKIP); WPA1/WPA3/SAE/FT/802.1X yok;
-   (d) bssid ya da bssid_hint zorunlu; onaylanan BSSID HCC kapisinin adres denetimine verilir (kk_m3c_bssid_ayarla).
+   (d) bssid ya da bssid_hint zorunlu; onaylanan BSSID HCC kapisinin adres denetimine verilir (G77: kk_m3c_baglan_karar; bagliyken -EALREADY).
    SSID, BSSID ve anahtar HIC BIR satirda basilmaz. */
 atomic_t kk_m3c_baglan_istek = ATOMIC_INIT(0), kk_m3c_baglan_red = ATOMIC_INIT(0), kk_m3c_ayril_istek = ATOMIC_INIT(0);
 /* G57 QEMU k1: baglanma 30 sn'den uzun surunce BSS onbellekten dustu -> cfg80211 sme.c:846 WARN (bss_not_found), baglanti
@@ -6560,8 +6560,15 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_connect(oal_wiphy_stru *pst_wiphy, oal_net_
         cfg80211_put_bss(pst_wiphy, bss);
         return kk_m3c_baglan_reddet(g, -EPERM);
     }
+    /* G77 (G76 karari b; kk_m3c_gecis.h): bagliyken connect (wpa roam, prev_bssid ile cfg80211'den gecer) -> -EALREADY;
+     * kapi, saklanan BSS ve surucu durumu DEGISMEZ. wpa 2.10 (driver_nl80211.c:6474-6486) ayrilip yeniden connect yapar.
+     * Onayli BSSID yalniz bagli degilken atanir. */
+    if (kk_m3c_baglan_karar(bssid, pst_netdev->ieee80211_ptr && pst_netdev->ieee80211_ptr->connected))
+    {
+        cfg80211_put_bss(pst_wiphy, bss);
+        return -EALREADY;
+    }
     kk_m3c_bss_sakla(pst_wiphy, bss);	/* referans: sonuc bildiriminde cfg80211_connect_bss'e */
-    kk_m3c_bssid_ayarla(bssid);
     OAL_IO_PRINT("kk: m3c: baglanma istegi #%d: %u MHz (NO_IR %d), auth %d, privacy %d, wpa 0x%x, akm %d, ikili %d, grup 0x%08x, mfp %d, ie_len %u, bssid_hint %d (SSID/BSSID basilmaz)\n",
         n, ch->center_freq, !!(ch->flags & IEEE80211_CHAN_NO_IR), pst_sme->auth_type, pst_sme->privacy,
         pst_sme->crypto.wpa_versions, pst_sme->crypto.n_akm_suites, pst_sme->crypto.n_ciphers_pairwise,
@@ -6570,18 +6577,25 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_connect(oal_wiphy_stru *pst_wiphy, oal_net_
     if (n)
     {
         kk_m3c_bss_birak();	/* sonuc bildirimi gelmeyecek */
-        kk_m3c_ayrilma_iptal();	/* G76: gecis olmadi -> eski BSSID ayrilma hakki silinir */
+        kk_m3c_baglan_iptal();	/* G77: onay geri alinir (tele bir sey gitmedi) */
     }
     return n;
 }
 OAL_STATIC oal_int32 kk_wal_cfg80211_disconnect(oal_wiphy_stru *pst_wiphy, oal_net_device_stru *pst_netdev, oal_uint16 us_reason)
 {
-    oal_int32 n = atomic_inc_return(&kk_m3c_ayril_istek);
+    oal_int32 r, n = atomic_inc_return(&kk_m3c_ayril_istek);
     OAL_IO_PRINT("kk: m3c: ayrilma istegi #%d: neden %u\n", n, us_reason);
     kk_m3c_bss_birak();	/* sonucu bildirilmemis baglanma varsa referansi birak */
     if (kk_m3b_durdu())
         return -EIO;
-    return wal_cfg80211_disconnect(pst_wiphy, pst_netdev, us_reason);
+    /* G77: KICK_USER yanit beklenerek (need_rsp) islenir; hmac_config_kick_user ayrilma cercevesini STAGE_1 olayiyla es zamanli
+     * hcc_tx'e verir. Basarili donuste cerceve onayli BSSID ile kapidan gecmistir -> onay birakilir (bayat veri penceresi). */
+    r = wal_cfg80211_disconnect(pst_wiphy, pst_netdev, us_reason);
+    if (0 == r)
+        kk_m3c_ayrildi();
+    else
+        OAL_IO_PRINT("kk: m3c: ayrilma istegi #%d basarisiz (%d): onayli BSSID korunur\n", n, r);
+    return r;
 }
 /* Anahtar op'lari (6.12 imzasi: link_id). Kapi: indeks <= 3 (IGTK/BIP yok: 4-5 tele gitmez, 0 doner), ikili = CCMP + BSSID,
    grup = CCMP/TKIP, adres onayli BSSID. Anahtar / seq / adres BASILMAZ. */

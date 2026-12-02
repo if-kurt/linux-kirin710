@@ -6562,11 +6562,21 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_connect(oal_wiphy_stru *pst_wiphy, oal_net_
     }
     /* G77 (G76 karari b; kk_m3c_gecis.h): bagliyken connect (wpa roam, prev_bssid ile cfg80211'den gecer) -> -EALREADY;
      * kapi, saklanan BSS ve surucu durumu DEGISMEZ. wpa 2.10 (driver_nl80211.c:6474-6486) ayrilip yeniden connect yapar.
-     * Onayli BSSID yalniz bagli degilken atanir. */
-    if (kk_m3c_baglan_karar(bssid, pst_netdev->ieee80211_ptr && pst_netdev->ieee80211_ptr->connected))
+     * Onayli BSSID yalniz bagli degilken atanir. W5b: baglanirken gelen ikinci connect yutulur (0): cfg80211 bagli degilken
+     * hata donmek ssid_len'i sifirlar ve bekleyen baglanti basarili olunca disconnect surucuye inmez (W5 T2 roam 2). */
+    switch (kk_m3c_baglan_karar(bssid, pst_netdev->ieee80211_ptr && pst_netdev->ieee80211_ptr->connected))
     {
+    case KK_GECIS_KABUL:
+        break;
+    case KK_GECIS_BAGLIYKEN:
         cfg80211_put_bss(pst_wiphy, bss);
         return -EALREADY;
+    case KK_GECIS_YUT:
+        cfg80211_put_bss(pst_wiphy, bss);
+        return 0;
+    default:
+        cfg80211_put_bss(pst_wiphy, bss);
+        return kk_m3c_baglan_reddet("BSSID gecersiz", -EINVAL);
     }
     kk_m3c_bss_sakla(pst_wiphy, bss);	/* referans: sonuc bildiriminde cfg80211_connect_bss'e */
     OAL_IO_PRINT("kk: m3c: baglanma istegi #%d: %u MHz (NO_IR %d), auth %d, privacy %d, wpa 0x%x, akm %d, ikili %d, grup 0x%08x, mfp %d, ie_len %u, bssid_hint %d (SSID/BSSID basilmaz)\n",
@@ -6590,11 +6600,15 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_disconnect(oal_wiphy_stru *pst_wiphy, oal_n
         return -EIO;
     /* G77: KICK_USER yanit beklenerek (need_rsp) islenir; hmac_config_kick_user ayrilma cercevesini STAGE_1 olayiyla es zamanli
      * hcc_tx'e verir. Basarili donuste cerceve onayli BSSID ile kapidan gecmistir -> onay birakilir (bayat veri penceresi). */
+    kk_m3c_ayrilma_basla();	/* W5b: surucunun ayrilma bildirimi KICK yanitindan once de islenebilir -> bayrak once */
     r = wal_cfg80211_disconnect(pst_wiphy, pst_netdev, us_reason);
     if (0 == r)
         kk_m3c_ayrildi();
     else
+    {
+        kk_m3c_ayrilma_hata();
         OAL_IO_PRINT("kk: m3c: ayrilma istegi #%d basarisiz (%d): onayli BSSID korunur\n", n, r);
+    }
     return r;
 }
 /* Anahtar op'lari (6.12 imzasi: link_id). Kapi: indeks <= 3 (IGTK/BIP yok: 4-5 tele gitmez, 0 doner), ikili = CCMP + BSSID,

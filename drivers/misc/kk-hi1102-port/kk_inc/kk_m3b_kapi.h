@@ -32,15 +32,24 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
        KK_M3C_S_RED_PARCA, KK_M3C_S_RED_PROTOKOL, KK_M3C_S_RED_UDP, KK_M3C_S_RED_ICMP, KK_M3C_S_RED_HEDEF, KK_M3C_S_RED_KAYNAK,
        /* G77 (kk_m3c_gecis.h): bagliyken connect -> -EALREADY; eski BSSID'ye pencere ici veri cercevesi -> DUSURULDU */
        KK_M3C_S_CONNECT_BAGLIYKEN, KK_M3C_S_BAYAT_VERI,
+       /* G77 W5b: baglanirken gelen ikinci connect yutuldu (hata yok; cfg80211 ssid_len korunur) */
+       KK_M3C_S_CONNECT_YUTULDU,
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
 int kk_m3c_sayac_yaz(char *b, int boy);
 void kk_m3c_kendi_mac(struct net_device *dev, const unsigned char *mac);
 int kk_m3c_adres_denetle(const unsigned char *a1, const unsigned char *a2, const unsigned char *a3);
 int kk_m3c_bssid_mi(const unsigned char *a);
-/* G77 gecis kapisi (kk_m3c_gecis.h): connect kapisi 1 = bagliyken (-EALREADY, durum degismez), 0 = kabul (onay = bssid) */
+/* G77 gecis kapisi (kk_m3c_gecis.h): KK_GECIS_KABUL (onay = bssid) / _BAGLIYKEN (-EALREADY) / _YUT (0, hicbir sey yapma) */
+#ifndef KK_GECIS_KABUL	/* kk_m3c_gecis.h ile ayni */
+#define KK_GECIS_KABUL		0
+#define KK_GECIS_BAGLIYKEN	1
+#define KK_GECIS_YUT		2
+#endif
 int kk_m3c_baglan_karar(const unsigned char *bssid, int cfg_bagli);
 void kk_m3c_baglan_iptal(void);		/* kabul edilen connect surucude hemen basarisiz */
+void kk_m3c_ayrilma_basla(void);	/* disconnect op, KICK'ten once: bildirim yerel sayilsin */
+void kk_m3c_ayrilma_hata(void);		/* disconnect op basarisiz */
 void kk_m3c_ayrildi(void);		/* disconnect op basarili: onay birakilir (bayat penceresi) */
 void kk_m3c_baglanti_sonucu(void);	/* surucu connect sonucu bildirdi */
 int kk_m3c_ayrilma_bildirimi(void);	/* surucu ayrilma bildirdi: 1 = yerel (bizim ayrilmamiz) */

@@ -60,6 +60,7 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_RED_PARCA] = "red_parca", [KK_M3C_S_RED_PROTOKOL] = "red_protokol", [KK_M3C_S_RED_UDP] = "red_udp",
 	[KK_M3C_S_RED_ICMP] = "red_icmp", [KK_M3C_S_RED_HEDEF] = "red_hedef", [KK_M3C_S_RED_KAYNAK] = "red_kaynak",
 	[KK_M3C_S_CONNECT_BAGLIYKEN] = "connect_bagliyken", [KK_M3C_S_BAYAT_VERI] = "bayat_veri",
+	[KK_M3C_S_CONNECT_YUTULDU] = "connect_yutuldu",
 };
 
 void kk_m3c_say(int i)
@@ -108,11 +109,17 @@ int kk_m3c_baglan_karar(const unsigned char *bssid, int cfg_bagli)
 	r = kk_gecis_connect(&kk_g, bssid, cfg_bagli, kk_ms());
 	bayat = !bayat && kk_g.bayat.var;	/* bu cagri eski onayi bayat penceresine gecirdi mi (degistirilen) */
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
-	if (r) {
+	if (r == KK_GECIS_BAGLIYKEN) {
 		kk_m3c_say(KK_M3C_S_CONNECT_BAGLIYKEN);
-		pr_info("kk: m3c: bagliyken connect (cfg80211 bagli %d) -> -EALREADY; kapi/surucu degismez, wpa ayrilip yeniden baglanir (toplam %d)\n",
-			cfg_bagli, atomic_read(&kk_m3c_sayac[KK_M3C_S_CONNECT_BAGLIYKEN]));
-		return 1;
+		pr_info("kk: m3c: bagliyken connect (onay %d) -> -EALREADY; kapi/surucu degismez, wpa ayrilip yeniden baglanir (toplam %d)\n",
+			onceki, atomic_read(&kk_m3c_sayac[KK_M3C_S_CONNECT_BAGLIYKEN]));
+		return r;
+	}
+	if (r == KK_GECIS_YUT) {
+		kk_m3c_say(KK_M3C_S_CONNECT_YUTULDU);
+		pr_info("kk: m3c: baglanirken ikinci connect -> yutuldu (0; bekleyen baglanma suruyor, kapi/surucu degismez; toplam %d)\n",
+			atomic_read(&kk_m3c_sayac[KK_M3C_S_CONNECT_YUTULDU]));
+		return r;
 	}
 	if (onceki)
 		pr_info("kk: m3c: onayli BSSID bagli degilken yenilendi%s\n",
@@ -126,6 +133,24 @@ void kk_m3c_baglan_iptal(void)
 
 	spin_lock_irqsave(&kk_m3c_kilit, f);
 	kk_gecis_connect_hata(&kk_g);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+}
+
+void kk_m3c_ayrilma_basla(void)
+{
+	unsigned long f;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	kk_gecis_ayrilma_basla(&kk_g);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+}
+
+void kk_m3c_ayrilma_hata(void)
+{
+	unsigned long f;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	kk_gecis_ayrilma_hata(&kk_g);
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
 }
 

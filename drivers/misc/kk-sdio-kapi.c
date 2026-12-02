@@ -111,6 +111,7 @@ MODULE_PARM_DESC(sdio25, "1 = SDIO saatini PPLL0 yoluna alan CRG adimina izin (G
 #define CRG_PERCLKEN2	0x028
 #define CRG_PERSTAT2	0x02c
 #define CRG_PEREN4	0x040
+#define CRG_PERDIS4	0x044	/* G79: clk_sdio kapatma (SDR104 bolen degisimi) */
 #define CRG_PERCLKEN4	0x048
 #define CRG_PERSTAT4	0x04c
 #define CRG_PERRSTSTAT0	0x068
@@ -171,6 +172,12 @@ static const struct kk_sdio_izin_t kk_sdio_izin[] = {
 	{ KB_CRG,	CRG_CLKDIV6,	0x00400040, "W8 S2 CLKDIV6 b6 sdio mux -> PLL yolu (hiword)" },
 	{ KB_CRG,	CRG_CLKDIV19,	0x01000000, "W8 S1 GERI ALMA CLKDIV19 b8 <- 0 (hiword)" },
 	{ KB_CRG,	CRG_CLKDIV6,	0x00400000, "W8 S2 GERI ALMA CLKDIV6 b6 <- 0 (hiword)" },
+	/* G79 Wi-Fi-2 (SDR104): ciu boleni CLKDIV6[3:0] (PPLL0 1 622 016 000 Hz; [5:4] PLL secimi ve b6 YAZILMAZ). 4.9 sirasi:
+	 * clk_sdio kapat (PERDIS4 b19) -> bolen -> clk_sdio ac (PEREN4 b19, W4 satiri). Yalniz kk_sdio_kapi_ciu_bolen() yazar. */
+	{ KB_CRG,	CRG_PERDIS4,	0x00080000, "S3 PERDIS4 b19 gt_clk_sdio kapat (bolen degisimi)" },
+	{ KB_CRG,	CRG_CLKDIV6,	0x000f0000, "S3 CLKDIV6[3:0] <- 0 (ciu 1622 MHz; SDR104 180 MHz)" },
+	{ KB_CRG,	CRG_CLKDIV6,	0x000f0001, "S3 CLKDIV6[3:0] <- 1 (ciu 811 MHz; SDR50 90 MHz)" },
+	{ KB_CRG,	CRG_CLKDIV6,	0x000f0007, "S3 CLKDIV6[3:0] <- 7 (ciu 202,752 MHz; bugunku)" },
 #endif
 };
 
@@ -967,6 +974,83 @@ int kk_sdio_kapi_kart(struct device *dev, struct kk_h_kart *o)
 		o->filtre_reddi = h->kk_blocked;
 	}
 	mutex_unlock(&k->kilit);
+	return r;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25)
+/*
+ * G79 Wi-Fi-2 (SDR104): SDIO ciu boleni CLKDIV6[3:0] (kaynak PPLL0 1 622 016 000 Hz, zaten acik; [5:4]=0 PPLL0 ve b6=1 PLL
+ * yolu DEGISMEZ, on kosuldur). Izinli bolen: 0 (1622 MHz -> SDR104 180,2 MHz), 1 (811 MHz -> SDR50 90,1 MHz), 7 (202,752 MHz,
+ * bugunku). Sira 4.9 dw_mmc_hi3xxx set_clk ile ayni (clk_disable -> set_rate -> enable):
+ *   PERDIS4 b19 -> PERSTAT4 b19 = 0 -> CLKDIV6 hiword -> geri okuma ([3:0] = bolen, [5:4] = 0, b6 = 1) -> PEREN4 b19 -> PERSTAT4 b19 = 1.
+ * Bolen geri okumasi tutmazsa (saat kapaliyken) 7'ye geri alinir; her durumda saat yeniden acilir ve hata doner.
+ * Cagiran: dw_mmc-k3 set_ios / tuning (mmc host sahipli, istek yok). Yalniz bizim olusturdugumuz dwmmc2 aygiti icin.
+ */
+static int kk_ciu_bolen = 7;
+module_param_named(ciu_bolen, kk_ciu_bolen, int, 0444);
+static int kk_ciu_yazma, kk_ciu_hata;
+module_param_named(ciu_yazma, kk_ciu_yazma, int, 0444);
+module_param_named(ciu_hata, kk_ciu_hata, int, 0444);
+
+static bool kk_ciu_stat(struct kk_kapi *k, unsigned int hedef)
+{
+	int i;
+
+	for (i = 0; i < 20; i++) {
+		if (B(kk_oku(k, KB_CRG, CRG_PERSTAT4), 19) == hedef)
+			return true;
+		udelay(1);
+	}
+	return false;
+}
+
+int kk_sdio_kapi_ciu_bolen(struct device *dwmmc, unsigned int bolen)
+{
+	struct kk_kapi *k = dwmmc && dwmmc->parent ? dev_get_drvdata(dwmmc->parent) : NULL;
+	u32 c6, g;
+	int r = 0;
+
+	if (!k || !k->mmc_pdev || &k->mmc_pdev->dev != dwmmc || !k->s25_yazildi)
+		return -EPERM;
+	if (bolen != 0 && bolen != 1 && bolen != 7)
+		return -EINVAL;
+	c6 = kk_oku(k, KB_CRG, CRG_CLKDIV6);
+	if (((c6 >> 4) & 3) != 0 || !B(c6, 6)) {
+		KU("ciu bolen %u: ON KOSUL TUTMADI CLKDIV6=0x%04x ([5:4]=0 PPLL0 ve b6=1 olmali) -> yazma YOK", bolen, c6 & 0xffff);
+		kk_ciu_hata++;
+		return -EIO;
+	}
+	if ((c6 & 0xf) == bolen)
+		return 0;
+	if (kk_sdio_yaz(k, KB_CRG, CRG_PERDIS4, 0x00080000) || !kk_ciu_stat(k, 0)) {
+		KU("ciu bolen %u: clk_sdio KAPANMADI (PERSTAT4=0x%08x) -> bolen yazilmadi", bolen, kk_oku(k, KB_CRG, CRG_PERSTAT4));
+		r = -EIO;
+		goto ac;
+	}
+	if (kk_sdio_yaz(k, KB_CRG, CRG_CLKDIV6, 0x000f0000 | bolen)) {
+		r = -EPERM;
+		goto ac;
+	}
+	g = kk_oku(k, KB_CRG, CRG_CLKDIV6);
+	if ((g & 0xf) != bolen || ((g >> 4) & 3) != 0 || !B(g, 6)) {
+		KU("ciu bolen %u: GERI OKUMA TUTMADI CLKDIV6=0x%04x -> 7'ye geri aliniyor", bolen, g & 0xffff);
+		kk_sdio_yaz(k, KB_CRG, CRG_CLKDIV6, 0x000f0007);
+		r = -EIO;
+	}
+ac:
+	kk_sdio_yaz(k, KB_CRG, CRG_PEREN4, 0x00080000);
+	if (!kk_ciu_stat(k, 1)) {
+		KU("ciu bolen %u: clk_sdio ACILMADI (PERSTAT4=0x%08x)", bolen, kk_oku(k, KB_CRG, CRG_PERSTAT4));
+		r = r ?: -EIO;
+	}
+	g = kk_oku(k, KB_CRG, CRG_CLKDIV6);
+	kk_ciu_bolen = g & 0xf;
+	kk_ciu_yazma++;
+	if (r)
+		kk_ciu_hata++;
+	KD("ciu bolen %u -> CLKDIV6 0x%04x -> 0x%04x (bolen %u, ciu %u Hz) PERSTAT4 b19=%u %s", bolen, c6 & 0xffff, g & 0xffff,
+	   g & 0xf, 1622016000u / ((g & 0xf) + 1), B(kk_oku(k, KB_CRG, CRG_PERSTAT4), 19), r ? "HATA" : "TAMAM");
 	return r;
 }
 #endif

@@ -543,7 +543,9 @@ void mmc_free_host(struct mmc_host *);
 void mmc_of_parse_clk_phase(struct device *dev,
 			    struct mmc_clk_phase_map *map);
 int mmc_of_parse(struct mmc_host *host);
-int kk_sdio_etkin_oku(void);	/* Kara Kutu G79: drivers/mmc/core/sdio.c, etkin SDIO kipi (0/1) */
+int kk_sdio_etkin_oku(void);	/* Kara Kutu G79: drivers/mmc/core/sdio.c, etkin SDIO kipi (0/1/2) */
+/* Kara Kutu G79: drivers/misc/kk-sdio-kapi.c, SDIO ciu boleni (CRG CLKDIV6[3:0]: 0, 1, 7); yalniz kapinin dwmmc2 aygiti */
+int kk_sdio_kapi_ciu_bolen(struct device *dwmmc, unsigned int bolen);
 int mmc_of_parse_voltage(struct mmc_host *host, u32 *mask);
 
 static inline void *mmc_priv(struct mmc_host *host)

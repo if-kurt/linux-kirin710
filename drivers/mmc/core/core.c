@@ -513,7 +513,9 @@ static int kk_mmc_kip(struct mmc_host *host, bool dt_sdio)
  *   CMD53: yalnız fn1, adres 0x00 (FIFO), sabit adres (OP b26 = 0)   (H6)
  * Listede olmayan her SDIO yazması (fn >= 2, CCCR 0x04 IENx, 0x13 SPEED, 0x15/0x16, FBR/CIS'in geri kalanı, fn1'in
  * diğer adresleri, artan adresli CMD53 yazması) RED. Tasarım: work/g47/wifi-m2/TASARIM-M2.md §4-5.2.
- * G79: CCCR 0x13 SPEED yalnız host HS cap'i varken (mmc_core.kk_sdio_kip=1), değer ⊆ 0x03 (EHS).
+ * G79: CCCR 0x13 SPEED yalnız host HS cap'i varken (mmc_core.kk_sdio_kip=1), değer ⊆ 0x03 (EHS); UHS cap'i varken
+ * (kip 2) değer ⊆ 0x07 (BSS SDR12..SDR104). Kip 2'de ayrıca CMD11 (kart yokken, arg 0, verisiz) ve CMD19 (arg 0, tek
+ * 64 B okuma bloğu; tuning) izinli. Kip 0'da (DT) üçü de RED.
  */
 static const char *kk_mmc_sdio_yazma(struct mmc_host *host, u32 op, u32 arg)
 {
@@ -531,6 +533,9 @@ static const char *kk_mmc_sdio_yazma(struct mmc_host *host, u32 op, u32 arg)
 		/* G79 Wi-Fi-2 (G74 W2): CCCR 0x13 SPEED yalniz host'ta HS cap'i varken (sdio.c kk_sdio_kip=1 acar; DT'de yok).
 		 * Izinli deger v & ~0x03 == 0: b0 SHS salt okunur (okunan geri yazilir), b1 EHS. BSS[3:1] b2/b3 ve ust bitler RED. */
 		case 0x13:
+			/* G79 UHS (kip 2): BSS[3:1] 000/001/010/011 (SDR12/25/50/104) + SHS b0; 100 (DDR50) ve ust bitler RED */
+			if (host->caps & MMC_CAP_UHS)
+				return (v & ~0x07u) ? "sdio: CMD52 SPEED (UHS) deger" : NULL;
 			if (!(host->caps & MMC_CAP_SD_HIGHSPEED))
 				return "sdio: CMD52 SPEED (HS kapali)";
 			return (v & ~0x03u) ? "sdio: CMD52 SPEED deger" : NULL;
@@ -576,6 +581,23 @@ static const char *kk_mmc_neden_sdio(struct mmc_host *host, struct mmc_request *
 		if (arg & 0xFFFF)
 			return "sdio: CMD7 arg";
 		break;
+	case 11:	/* G79: VOLTAGE_SWITCH (UHS, kart tanima sirasinda) */
+		if (!(host->caps & MMC_CAP_UHS))
+			return "sdio: CMD11 (UHS kapali)";
+		if (arg)
+			return "sdio: CMD11 arg";
+		if (kart)
+			return "sdio: CMD11 kart varken";
+		break;
+	case 19:	/* G79: SEND_TUNING_BLOCK (UHS SDR50/104 tuning): tek 64 B okuma */
+		if (!(host->caps & MMC_CAP_UHS))
+			return "sdio: CMD19 (UHS kapali)";
+		if (arg)
+			return "sdio: CMD19 arg";
+		if (!data || !(data->flags & MMC_DATA_READ) || (data->flags & MMC_DATA_WRITE) ||
+		    data->blksz != 64 || data->blocks != 1)
+			return "sdio: CMD19 veri";
+		return NULL;
 	case 52:	/* IO_RW_DIRECT: b31 R/W, [30:28] fn, b27 RAW, [25:9] adres, [7:0] veri */
 		if (arg & (BIT(26) | BIT(8)))
 			return "sdio: CMD52 stuff bit";

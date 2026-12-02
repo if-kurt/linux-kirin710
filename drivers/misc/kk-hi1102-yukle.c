@@ -1257,6 +1257,9 @@ static bool kk_h_a0_saat_ok(u32 saat)
 		return true;
 	if (saat == KK_H_A0_SAAT_SDIO_HS && kk_sdio_etkin_oku() == 1)
 		return true;
+	/* G79: UHS istegi (SDR104 208 MHz -> fiili 180,2 / 90,1 MHz; SDR50 100 MHz -> 90,1 MHz); yalniz UHS etkinken */
+	if ((saat == 208000000u || saat == 100000000u) && kk_sdio_etkin_oku() == 2)
+		return true;
 #endif
 	return false;
 }
@@ -1302,7 +1305,7 @@ static int kk_h_a0(struct kk_h *h)
 		neden = "fn1'e surucu bagli";
 #endif
 	else if (!kk_h_a0_saat_ok(k.saat) || k.genislik_bit != 4)	/* G62: 3,2 MHz; G62-3b: sdio25'te 25 MHz istegi */
-		neden = IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25) ? "ios 400000/3200000/25000000(/50000000 HS) Hz 4 bit degil" :
+		neden = IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25) ? "ios 400000/3200000/25000000(/50000000 HS, 100000000/208000000 UHS) Hz 4 bit degil" :
 			"ios 400000/3200000 Hz 4 bit degil";
 	else if (k.filtre_reddi)
 		neden = "G44 filtre reddi 0 degil";

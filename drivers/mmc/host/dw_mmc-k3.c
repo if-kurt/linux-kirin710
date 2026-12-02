@@ -56,6 +56,12 @@ struct k3_priv {
 	int ctrl_id;
 	u32 cur_speed;
 	u32 genclk_div;	/* Kara Kutu G62-2: GPIO[11:8]; varsayilan GENCLK_DIV */
+	/* Kara Kutu G79 (SDR104): SDIO ciu CRG boleni (kapi CLKDIV6[3:0]; 7 = bugunku 202,752 MHz), SDR104 hedef boleni
+	 * (0 = 180 MHz; tuning basarisizsa 1 = 90 MHz), gecerli UHS zamanlamasi ve ayarlanmis faz (-1 = yok) */
+	u32 kk_bolen;
+	u32 kk_uhs_bolen;
+	int kk_timing;
+	int kk_faz;
 	struct regmap	*reg;
 };
 
@@ -92,8 +98,8 @@ static struct hs_timing hs_timing_cfg[TIMING_MODE][TIMING_CFG_NUM] = {
 		{6, 0, 15, 15,},  /* 2: SD_HS */
 		{6, 0, 15, 15,},  /* 3: SDR12 */
 		{6, 0,  0,  0,},  /* 4: SDR25 */
-		{4, 0, 12,  0,},  /* 5: SDR50 */
-		{5, 4, 15,  0,},  /* 6: SDR104 */
+		{4, 0, 13,  0,},  /* 5: SDR50  (Kara Kutu G79: 4.9 libra SDIO satiri, faz 0..13) */
+		{5, 4, 17,  0,},  /* 6: SDR104 (Kara Kutu G79: 4.9 libra SDIO satiri, faz 0..17) */
 		{0},              /* 7: DDR50 */
 		{0},              /* 8: DDR52 */
 		{0},              /* 9: HS200 */
@@ -236,8 +242,9 @@ static void dw_mci_hs_set_timing(struct dw_mci *host, int timing,
 
 	switch (timing) {
 	case MMC_TIMING_UHS_SDR104:
-		if (smpl_phase >= USE_DLY_MIN_SMPL &&
-				smpl_phase <= USE_DLY_MAX_SMPL)
+		/* Kara Kutu G79: SDIO'da 4.9 DT use_samdly_range = <12 16> */
+		if (ctrl_id == DWMMC_SDIO_ID ? (smpl_phase >= 12 && smpl_phase <= 16) :
+		    (smpl_phase >= USE_DLY_MIN_SMPL && smpl_phase <= USE_DLY_MAX_SMPL))
 			use_smpl_dly = 1;
 		fallthrough;
 	case MMC_TIMING_UHS_SDR50:
@@ -270,6 +277,10 @@ static int dw_mci_hi3660_init(struct dw_mci *host)
 	struct k3_priv *kpriv = host->priv;
 
 	kpriv->genclk_div = GENCLK_DIV;
+	kpriv->kk_bolen = 7;
+	kpriv->kk_uhs_bolen = 0;
+	kpriv->kk_timing = -1;
+	kpriv->kk_faz = -1;
 	mci_writel(host, CDTHRCTL, SDMMC_SET_THLD(SDCARD_RD_THRESHOLD,
 		    SDMMC_CARD_RD_THR_EN));
 
@@ -298,6 +309,68 @@ static int dw_mci_set_sel18(struct dw_mci *host, bool set)
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25)
+/*
+ * Kara Kutu G79 Wi-Fi-2 (SDR104/SDR50, yalniz SDIO denetcisi; UHS zamanlamasina yalniz mmc_core.kk_sdio_kip=2 ile gelinir).
+ * 4.9 libra SDIO tablosu: ciu PPLL0 1 622 016 000 Hz / (CLKDIV6[3:0] + 1), GPIO[11:8] = 8 (/9):
+ *   SDR104: bolen 0 -> 180,224 MHz;  SDR50 (ya da SDR104 tuning geri cekilmesi): bolen 1 -> 90,112 MHz.
+ * bus_hz istenen saati (208 / 100 MHz) asmaz -> dw_mmc CLKDIV bypass. UHS disi zamanlamaya donuste bolen 7 (bugunku).
+ */
+#define KK_PPLL0_HZ	1622016000u
+#define KK_UHS_GENCLK	8
+static int kk_ayar_bayrak = -1, kk_ayar_faz = -1, kk_ayar_sayi, kk_uhs_dusus;
+static unsigned int kk_uhs_hz;
+module_param_named(kk_ayar_bayrak, kk_ayar_bayrak, int, 0444);
+module_param_named(kk_ayar_faz, kk_ayar_faz, int, 0444);
+module_param_named(kk_ayar_sayi, kk_ayar_sayi, int, 0444);
+module_param_named(kk_uhs_dusus, kk_uhs_dusus, int, 0444);
+module_param_named(kk_uhs_hz, kk_uhs_hz, uint, 0444);
+
+static bool kk_k3_uhs(unsigned char timing)
+{
+	return timing == MMC_TIMING_UHS_SDR50 || timing == MMC_TIMING_UHS_SDR104;
+}
+
+/* CRG bolenini degistir (kapi; geri okumali). Basarida bus_hz yeni ciu'ya gore. */
+static int kk_k3_bolen(struct dw_mci *host, u32 bolen)
+{
+	struct k3_priv *priv = host->priv;
+	int r;
+
+	if (priv->kk_bolen == bolen)
+		return 0;
+	r = kk_sdio_kapi_ciu_bolen(host->dev, bolen);
+	if (r) {
+		dev_err(host->dev, "kk: sdio: ciu bolen %u -> %u BASARISIZ (%d)\n", priv->kk_bolen, bolen, r);
+		return r;
+	}
+	priv->kk_bolen = bolen;
+	priv->kk_faz = -1;
+	return 0;
+}
+
+static void kk_k3_uhs_saat(struct dw_mci *host, struct mmc_ios *ios)
+{
+	struct k3_priv *priv = host->priv;
+	u32 bolen = ios->timing == MMC_TIMING_UHS_SDR104 ? priv->kk_uhs_bolen : 1;
+
+	if (ios->timing == priv->kk_timing && bolen == priv->kk_bolen)
+		return;	/* ayni saat/zamanlama: ayarlanmis fazi silme */
+	if (kk_k3_bolen(host, bolen))
+		return;	/* saat degismedi; tuning basarisiz olur -> kart birakilir */
+	priv->kk_timing = ios->timing;
+	priv->genclk_div = KK_UHS_GENCLK;
+	dw_mci_hs_set_timing(host, ios->timing, priv->kk_faz);
+	host->bus_hz = KK_PPLL0_HZ / (bolen + 1) / (KK_UHS_GENCLK + 1);
+	host->current_speed = 0;
+	priv->cur_speed = host->bus_hz;
+	kk_uhs_hz = host->bus_hz;
+	dev_info(host->dev, "kk: sdio: UHS %s istek %u Hz -> ciu bolen %u, genclk %u, kart %lu Hz\n",
+		 ios->timing == MMC_TIMING_UHS_SDR104 ? "SDR104" : "SDR50", ios->clock, bolen, KK_UHS_GENCLK,
+		 (unsigned long)host->bus_hz);
+}
+#endif
+
 static void dw_mci_hi3660_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 {
 	int ret;
@@ -305,6 +378,20 @@ static void dw_mci_hi3660_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 	unsigned long actual;
 	struct k3_priv *priv = host->priv;
 
+#if IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25)
+	if (priv->ctrl_id == DWMMC_SDIO_ID && ios->clock) {
+		if (kk_k3_uhs(ios->timing)) {
+			kk_k3_uhs_saat(host, ios);
+			return;
+		}
+		if (priv->kk_bolen != 7) {	/* UHS'ten cikis (yeniden tanima): bugunku ciu'ya don */
+			if (kk_k3_bolen(host, 7))
+				return;
+			priv->kk_timing = -1;
+			priv->cur_speed = 0;
+		}
+	}
+#endif
 	if (!ios->clock || ios->clock == priv->cur_speed)
 		return;
 
@@ -387,6 +474,79 @@ static int dw_mci_get_best_clksmpl(unsigned int sample_flag)
 	return middle_range;
 }
 
+#if IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25)
+/*
+ * Kara Kutu G79: SDIO UHS tuning (4.9 libra gibi): faz 0..faz_azami (SDR104 17, SDR50 13), her fazda CMD19; secim en uzun
+ * ARDISIK (dairesel degil) gecen pencerenin ortasi (4.9: bayrak 0x3dfff -> faz 6). Pencere < 4 faz = basarisiz.
+ * SDR104 180 MHz'te basarisizsa: ciu bolen 1 (90 MHz) ile bir kez daha (kayit kk_uhs_dusus); o da olmazsa -EIO (kart birakilir).
+ */
+#define KK_AYAR_PENCERE_EN_AZ	4
+static int kk_k3_pencere(u32 bayrak, int n)
+{
+	int i, bas = -1, en_bas = -1, en_uz = 0;
+
+	for (i = 0; i <= n; i++) {
+		if (i < n && (bayrak & BIT(i))) {
+			if (bas < 0)
+				bas = i;
+		} else if (bas >= 0) {
+			if (i - bas > en_uz) {
+				en_uz = i - bas;
+				en_bas = bas;
+			}
+			bas = -1;
+		}
+	}
+	return en_uz >= KK_AYAR_PENCERE_EN_AZ ? en_bas + en_uz / 2 : -1;
+}
+
+static int kk_k3_sdio_tuning(struct dw_mci_slot *slot, u32 opcode)
+{
+	struct dw_mci *host = slot->host;
+	struct mmc_host *mmc = slot->mmc;
+	struct k3_priv *priv = host->priv;
+	int timing = mmc->ios.timing, n, faz, en;
+	u32 bayrak;
+
+	if (!kk_k3_uhs(timing))
+		return 0;
+	n = hs_timing_cfg[DWMMC_SDIO_ID][timing].smpl_phase_max + 1;
+	for (;;) {
+		bayrak = 0;
+		for (faz = 0; faz < n; faz++) {
+			mci_writel(host, TMOUT, ~0);
+			dw_mci_hs_set_timing(host, timing, faz);
+			if (!mmc_send_tuning(mmc, opcode, NULL))
+				bayrak |= BIT(faz);
+		}
+		kk_ayar_sayi++;
+		kk_ayar_bayrak = bayrak;
+		en = kk_k3_pencere(bayrak, n);
+		dev_info(host->dev, "kk: sdio: tuning %s %lu Hz: bayrak 0x%05x (faz 0..%d) -> %s %d\n",
+			 timing == MMC_TIMING_UHS_SDR104 ? "SDR104" : "SDR50", (unsigned long)host->bus_hz, bayrak, n - 1,
+			 en >= 0 ? "secilen faz" : "BASARISIZ, pencere <", en >= 0 ? en : KK_AYAR_PENCERE_EN_AZ);
+		if (en >= 0)
+			break;
+		if (timing != MMC_TIMING_UHS_SDR104 || priv->kk_uhs_bolen != 0) {
+			kk_ayar_faz = -1;
+			return -EIO;
+		}
+		/* SDR104 180 MHz basarisiz: 90 MHz'e cekil (ayni kart kipi), bir kez daha ayarla */
+		priv->kk_uhs_bolen = 1;
+		kk_uhs_dusus++;
+		dev_warn(host->dev, "kk: sdio: SDR104 180 MHz tuning BASARISIZ -> ciu bolen 1 (90 MHz) ile yeniden\n");
+		if (kk_k3_bolen(host, 1))
+			return -EIO;
+		priv->kk_timing = -1;
+		kk_k3_uhs_saat(host, &mmc->ios);
+	}
+	priv->kk_faz = en;
+	kk_ayar_faz = en;
+	dw_mci_hs_set_timing(host, timing, en);
+	return 0;
+}
+#endif
+
 static int dw_mci_hi3660_execute_tuning(struct dw_mci_slot *slot, u32 opcode)
 {
 	int i = 0;
@@ -396,6 +556,10 @@ static int dw_mci_hi3660_execute_tuning(struct dw_mci_slot *slot, u32 opcode)
 	u32 tuning_sample_flag = 0;
 	int best_clksmpl = 0;
 
+#if IS_ENABLED(CONFIG_KK_SDIO_KAPI_SDIO25)
+	if (((struct k3_priv *)host->priv)->ctrl_id == DWMMC_SDIO_ID)
+		return kk_k3_sdio_tuning(slot, opcode);
+#endif
 	for (i = 0; i < NUM_PHASES; ++i, ++smpl_phase) {
 		smpl_phase %= 32;
 

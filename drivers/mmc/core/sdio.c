@@ -400,6 +400,10 @@ out:
  *   0 = DT aynen (bugunku: max-frequency 25 MHz, HS yok; fiili 22,528 MHz) - caps/f_max DT'den geri kurulur;
  *   1 = HS: MMC_CAP_SD_HIGHSPEED + f_max 50 MHz -> CCCR 0x13 EHS (core.c suzgeci yalniz bu cap varken izin verir),
  *       saat istegi 50 MHz, dw_mmc-k3 bolucusuyle fiili 40,55 MHz (ciu 202,752 / 5).
+ *   2 = UHS (4.9 gibi): MMC_CAP_UHS_SDR12/25/50 (+SDR104 kk_sdio_uhs=104) + f_max 208/100 MHz -> CMD5 S18R, CMD11, CCCR 0x13
+ *       BSS, CMD19 tuning (core.c suzgeci yalniz UHS cap'i varken izin verir); saat dw_mmc-k3 + kk-sdio-kapi CRG boleni
+ *       (SDR104 180,2 MHz; tuning basarisizsa 90,1 MHz; SDR50 90,1 MHz). Kart UHS'e gecemezse (S18A/CCCR) DT'ye doner
+ *       (25 MHz); CMD11 sonrasi kart 1,8 V'ta kalir, tuning tamamen basarisizsa kart birakilir (kurtarma: reboot).
  * HS gecisi (EHS yazmasi) basarisizsa bir kez geri cekilir: EHS temizlenir, caps/f_max DT'ye doner, kart ayni acilista
  * 25 MHz'de devam eder (kk_sdio_hs_hata++). Etkin kip: kk_sdio_etkin (0/1). Deger disi yazma -EINVAL.
  */
@@ -411,7 +415,7 @@ static int kk_sdio_kip_set(const char *val, const struct kernel_param *kp)
 
 	if (r)
 		return r;
-	if (v < 0 || v > 1)
+	if (v < 0 || v > 2)
 		return -EINVAL;
 	WRITE_ONCE(kk_sdio_kip, v);
 	return 0;
@@ -421,7 +425,27 @@ static const struct kernel_param_ops kk_sdio_kip_ops = {
 	.get = param_get_int,
 };
 module_param_cb(kk_sdio_kip, &kk_sdio_kip_ops, &kk_sdio_kip, 0644);
-MODULE_PARM_DESC(kk_sdio_kip, "Kara Kutu G79: SDIO kipi 0 = DT (25 MHz), 1 = HS (50 MHz istek); bir sonraki kart taramasinda uygulanir");
+MODULE_PARM_DESC(kk_sdio_kip, "Kara Kutu G79: SDIO kipi 0 = DT (25 MHz), 1 = HS (50 MHz istek), 2 = UHS; bir sonraki kart taramasinda uygulanir");
+static int kk_sdio_uhs = 104;
+static int kk_sdio_uhs_set(const char *val, const struct kernel_param *kp)
+{
+	int v, r = kstrtoint(val, 0, &v);
+
+	if (r)
+		return r;
+	if (v != 50 && v != 104)
+		return -EINVAL;
+	WRITE_ONCE(kk_sdio_uhs, v);
+	return 0;
+}
+static const struct kernel_param_ops kk_sdio_uhs_ops = {
+	.set = kk_sdio_uhs_set,
+	.get = param_get_int,
+};
+module_param_cb(kk_sdio_uhs, &kk_sdio_uhs_ops, &kk_sdio_uhs, 0644);
+MODULE_PARM_DESC(kk_sdio_uhs, "Kara Kutu G79: kip 2 ust siniri 104 = SDR104 (180 MHz), 50 = SDR50 (90 MHz)");
+static int kk_sdio_uhs_hata;
+module_param_named(kk_sdio_uhs_hata, kk_sdio_uhs_hata, int, 0444);
 static int kk_sdio_etkin;
 module_param_named(kk_sdio_etkin, kk_sdio_etkin, int, 0444);
 /* kk-hi1102-yukle A0: 50 MHz saat istegi yalniz HS gercekten etkinken kabul edilir */
@@ -450,6 +474,11 @@ static void kk_sdio_kip_uygula(struct mmc_host *host)
 	if (kip == 1) {
 		host->caps |= MMC_CAP_SD_HIGHSPEED;
 		host->f_max = max(host->f_max, KK_SDIO_HS_HZ);
+	} else if (kip == 2) {
+		bool s104 = READ_ONCE(kk_sdio_uhs) == 104;
+
+		host->caps |= MMC_CAP_UHS_SDR12 | MMC_CAP_UHS_SDR25 | MMC_CAP_UHS_SDR50 | (s104 ? MMC_CAP_UHS_SDR104 : 0);
+		host->f_max = max(host->f_max, s104 ? UHS_SDR104_MAX_DTR : UHS_SDR50_MAX_DTR);
 	}
 	pr_info("%s: kk: sdio: kip=%d caps=0x%08x f_max=%u (DT caps=0x%08x f_max=%u)\n", mmc_hostname(host), kip,
 		host->caps, host->f_max, host->kk_dt_caps, host->kk_dt_f_max);
@@ -938,9 +967,25 @@ try_again:
 	/* Only if card supports 1.8v and UHS signaling */
 	if ((ocr & R4_18V_PRESENT) && card->sw_caps.sd3_bus_mode) {
 		err = mmc_sdio_init_uhs_card(card);
-		if (err)
+		if (host->kk_sdio)
+			pr_info("%s: kk: sdio: uhs: sonuc=%d timing=%u saat=%u kart_uhs=0x%x\n", mmc_hostname(host), err,
+				host->ios.timing, host->ios.clock, card->sw_caps.sd3_bus_mode);
+		if (err) {
+			if (host->kk_sdio)
+				kk_sdio_uhs_hata++;
 			goto remove;
+		}
+		if (host->kk_sdio && host->ios.timing >= MMC_TIMING_UHS_SDR12 && host->ios.timing <= MMC_TIMING_UHS_DDR50)
+			kk_sdio_etkin = 2;
 	} else {
+		/* G79: kip 2 actiysa ama kart UHS'e gecmediyse (S18A yok / CCCR UHS yok): DT'ye (25 MHz) don; aksi halde
+		 * varsayilan hizda cis.max_dtr (150 MHz) ile f_max (208 MHz) arasinda yasadisi saat istenirdi */
+		if (host->kk_sdio && host->kk_dt_kayit && (host->caps & MMC_CAP_UHS) && !(host->kk_dt_caps & MMC_CAP_UHS)) {
+			kk_sdio_uhs_hata++;
+			pr_warn("%s: kk: sdio: UHS kurulamadi (ocr S18=%d kart_uhs=0x%x): DT (25 MHz) ile devam\n",
+				mmc_hostname(host), !!(ocr & R4_18V_PRESENT), card->sw_caps.sd3_bus_mode);
+			kk_sdio_dt_don(host);
+		}
 		/*
 		 * Switch to high-speed (if supported).
 		 */

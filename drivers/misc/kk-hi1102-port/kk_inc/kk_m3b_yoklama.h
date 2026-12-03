@@ -29,4 +29,16 @@ static inline int kk_yk_karar(int kip, int veri, int adim, unsigned long gecen_u
 	}
 	return verisiz_ms > KK_YK_BOS_ESIK_MS ? KK_YK_UYU_BOS : KK_YK_UYU_NORMAL;
 }
+
+/*
+ * Kara Kutu G80 P2: TX akis denetimi/kredi bekliyorken (kuyrukta veri var, gonderilemiyor) yoklama veri varmis gibi surer
+ * (uyumadan, ust sinirlar P ile ayni: KK_YK_ARDISIK / KK_YK_DILIM_US, sonra kisa uyku). Kredi ve akis denetimi iletileri
+ * ancak do_isr turunda gelir; P2 kapaliyken bekleme 10 ms (1 sn bossa 100 ms) uykuya kalir. Bir bekleme bolumu
+ * KK_YK_P2_AZAMI_MS'yi asarsa P2 o bolumde birakir (cihaz kredi vermiyorsa yoklama ~500/sn'de takilmasin). Yalniz kip 1.
+ */
+#define KK_YK_P2_AZAMI_MS	2000
+static inline int kk_yk_veri_p2(int veri, int p2, int tx_bekle, unsigned long bekle_ms)
+{
+	return veri || (p2 && tx_bekle && bekle_ms < KK_YK_P2_AZAMI_MS);
+}
 #endif

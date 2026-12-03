@@ -861,6 +861,38 @@ OAL_STATIC oal_int32 _queues_flow_ctrl_len_check(struct hcc_handler* hcc, hcc_ch
     return 0;
 }
 
+/*
+ * Kara Kutu G80: TX bekliyor mu (yalniz okuma). Kuyrukta veri var ve: SDIO akis denetimli kuyrukta bayrak FLOWCTRL_ON degil,
+ * ya da kredi denetimli kuyrukta uc_hipriority_cnt <= hcc_credit_bottom_value (hcc_tx_queue_switch ile ayni kosullar;
+ * _queues_flow_ctrl_len_check'in tersi). *kuyruk: butun TX kuyruklarindaki paket sayisi.
+ */
+oal_int32 kk_hcc_tx_bekliyor(struct hcc_handler *hcc, oal_uint32 *kuyruk)
+{
+	oal_int32 i, bekle = 0;
+	oal_uint32 n, top = 0;
+	hcc_trans_queue *q;
+
+	if (!hcc) {
+		*kuyruk = 0;
+		return 0;
+	}
+	for (i = 0; i < HCC_QUEUE_COUNT; i++) {
+		q = &hcc->hcc_transer_info.hcc_queues[HCC_TX].queues[i];
+		n = oal_netbuf_list_len(&q->data_queue);
+		top += n;
+		if (!n)
+			continue;
+		if (q->flow_ctrl.enable == OAL_TRUE && q->flow_ctrl.flow_type == HCC_FLOWCTRL_SDIO &&
+		    hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_flag != D2H_MSG_FLOWCTRL_ON)
+			bekle = 1;
+		else if (q->flow_ctrl.enable != OAL_TRUE && q->flow_ctrl.flow_type == HCC_FLOWCTRL_CREDIT &&
+			 !(hcc->hcc_transer_info.tx_flow_ctrl.uc_hipriority_cnt > hcc_credit_bottom_value))
+			bekle = 1;
+	}
+	*kuyruk = top;
+	return bekle;
+}
+
 oal_uint32 hcc_queues_flow_ctrl_len(struct hcc_handler* hcc, hcc_chan_type dir)
 {
     oal_int32 i ;

@@ -343,6 +343,9 @@ oal_void hcc_disable(struct hcc_handler * hcc, oal_int32 is_need_lock);
 extern struct hcc_handler* hcc_get_default_handler(oal_void);
 extern oal_void hcc_dev_flowctrl_on(struct hcc_handler *hcc, oal_uint8 need_notify_dev);
 extern oal_void hcc_dev_flowctrl_off(struct hcc_handler *hcc);
+/* Kara Kutu G80: TX kuyrugunda veri var ve akis denetimi (flowctrl OFF) ya da kredi (<= alt sinir) yuzunden gonderilemiyor
+ * mu (1/0); *kuyruk = TX kuyruklarindaki toplam paket. Yalniz okuma (kilitsiz, sayac/karar icin). */
+extern oal_int32 kk_hcc_tx_bekliyor(struct hcc_handler *hcc, oal_uint32 *kuyruk);
 
 /*????????????????????hcc????????????????*/
 #ifdef _PRE_WLAN_FEATURE_AUTO_FREQ

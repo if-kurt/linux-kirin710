@@ -383,10 +383,15 @@ OAL_STATIC OAL_INLINE oal_bool_enum_uint8 hmac_tid_need_ba_session(
 
 #ifdef CONFIG_KK_HI1102_M3C
     /* Kara Kutu G57 M3c: host BlockAck oturumu BASLATMAZ (ADDBA istegi ve DELBA'si tele inmez; M3c trafigi <= 5 ping).
-       AP'nin baslattigi ADDBA'ya yanit (ACTION kategori 3) hmac_mgmt yolunda kalir. */
-    if (OAL_PTR_NULL != pst_hmac_vap)
+       AP'nin baslattigi ADDBA'ya yanit (ACTION kategori 3) hmac_mgmt yolunda kalir.
+       G82: hi1102_plat.kk_m3c_tx_ba=1 iken kapi kalkar, asagidaki 4.9 kosullari gecerli (platform/kk_m3b.c). */
     {
-        return OAL_FALSE;
+        extern int kk_m3c_tx_ba;
+
+        if (OAL_PTR_NULL != pst_hmac_vap && !READ_ONCE(kk_m3c_tx_ba))
+        {
+            return OAL_FALSE;
+        }
     }
 #endif
     if(OAL_TRUE == hmac_vap_ba_is_setup(pst_hmac_user, uc_tidno))

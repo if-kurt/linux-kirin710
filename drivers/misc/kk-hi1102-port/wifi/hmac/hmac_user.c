@@ -591,6 +591,26 @@ oal_uint32  hmac_user_del(mac_vap_stru *pst_mac_vap, hmac_user_stru *pst_hmac_us
 
     hmac_tid_clear(pst_mac_vap, pst_hmac_user);
 
+#ifdef CONFIG_KK_HI1102_M3C
+    /*
+     * Kara Kutu G82: BA oturum sayaci sizintisi. Yeniden baglanma/roam'larda uc_rx/tx_ba_session_num (VAP) her
+     * yeni BA'da artiyor ama tid_clear yolu her zaman dusurmuyordu (cihazda: 9 > WLAN_MAX_RX_BA 8 -> AP'nin her ADDBA'si
+     * MAC_REQ_DECLINED (37), alim ~1,4 MB/s'ye cokuyor, reboot'a kadar). STA'da tek esin (AP) silinince o esle kurulan
+     * butun BA'lar biter; tid_clear'dan sonra kalan sayi sizintidir -> 0 + kmsg. Mesaj yok, yalniz host sayaci.
+     */
+    if (IS_LEGACY_STA(pst_mac_vap) && us_user_index != pst_mac_vap->us_multi_user_idx)
+    {
+        /* _PRE_WLAN_FEATURE_AMPDU_VAP tanimli: sayaclar yalniz VAP'ta (device alanlari derlenmez) */
+        if (pst_hmac_vap->uc_rx_ba_session_num || pst_hmac_vap->uc_tx_ba_session_num)
+        {
+            pr_info("kk: m3c: BA sayac sizintisi sifirlandi (vap rx %u tx %u)\n",
+                    pst_hmac_vap->uc_rx_ba_session_num, pst_hmac_vap->uc_tx_ba_session_num);
+        }
+        pst_hmac_vap->uc_rx_ba_session_num = 0;
+        pst_hmac_vap->uc_tx_ba_session_num = 0;
+    }
+#endif
+
     if (pst_hmac_user->st_mgmt_timer.en_is_registerd == OAL_TRUE)
     {
         FRW_TIMER_IMMEDIATE_DESTROY_TIMER(&pst_hmac_user->st_mgmt_timer);

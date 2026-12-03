@@ -214,11 +214,11 @@ core_param_cb(kk_m3c_5g, &kk_m3c_5g_ops, &kk_m3c_5g, 0644); /* sysfs: /sys/modul
 /*
  * G82: host TX BlockAck (A-MPDU) oturumu. G57 M3c'de host ADDBA istegi baslatmiyordu (hmac_tid_need_ba_session basinda kapi;
  * trafik <= 5 ping iken). Sonuc: cihazin gonderdigi her cerceve tek MPDU (A-MPDU yok) -> gonderim ~3,5 MB/s tavani.
- * kk_m3c_tx_ba: 0 = G57 kapisi (eski), 1 = 4.9 gibi host TID basina ADDBA istegi baslatir. Kullanilan HCC iletileri mevcut
+ * kk_m3c_tx_ba: 0 = G57 kapisi (eski), 1 = 4.9 gibi host TID basina ADDBA istegi baslatir (varsayilan). Kullanilan HCC iletileri mevcut
  * beyaz listede: WLAN_CTX ACTION (kategori 3 BA: ADDBA istek/yanit, DELBA) ve WLAN_CTX 4 BA_SYNC (4.9 duzeni). Yeni sinif yok.
  * sysfs: /sys/module/hi1102_plat/parameters/kk_m3c_tx_ba
  */
-int kk_m3c_tx_ba;
+int kk_m3c_tx_ba = 1;	/* G82: varsayilan 4.9 gibi (ABAB: gonderim 3,4-3,9 -> 7,2-9,7 MB/s) */
 static int kk_m3c_tx_ba_yaz(const char *v, const struct kernel_param *kp)
 {
 	int n, r = kstrtoint(v, 0, &n);

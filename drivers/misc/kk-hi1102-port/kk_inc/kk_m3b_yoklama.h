@@ -37,6 +37,16 @@ static inline int kk_yk_karar(int kip, int veri, int adim, unsigned long gecen_u
  * KK_YK_P2_AZAMI_MS'yi asarsa P2 o bolumde birakir (cihaz kredi vermiyorsa yoklama ~500/sn'de takilmasin). Yalniz kip 1.
  */
 #define KK_YK_P2_AZAMI_MS	2000
+/*
+ * G80 P2 kip 2 ("TX etkin"): son yoklama turundan beri cihaza paket gonderildiyse (gonderim akiyor) normal/bos uyku yerine
+ * kisa uyku (KK_YK_KISA_US): gelen TCP ACK'leri ~16 ms yerine ~1-2 ms icinde okunur. Gonderim yokken davranis ayni.
+ */
+static inline int kk_yk_p2_tx(int karar, int p2, int tx_etkin)
+{
+	if (p2 >= 2 && tx_etkin && (karar == KK_YK_UYU_NORMAL || karar == KK_YK_UYU_BOS))
+		return KK_YK_UYU_KISA;
+	return karar;
+}
 static inline int kk_yk_veri_p2(int veri, int p2, int tx_bekle, unsigned long bekle_ms)
 {
 	return veri || (p2 && tx_bekle && bekle_ms < KK_YK_P2_AZAMI_MS);

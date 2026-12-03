@@ -370,15 +370,15 @@ static int kk_p2_yaz(const char *v, const struct kernel_param *kp)
 {
 	int n, r = kstrtoint(v, 0, &n);
 
-	if (r || n < 0 || n > 1)
+	if (r || n < 0 || n > 2)
 		return -EINVAL;
 	*(int *)kp->arg = n;
-	pr_info("kk: m3b: P2 %d (%s)\n", n, n ? "TX beklerken uyumadan yokla" : "kapali");
+	pr_info("kk: m3b: P2 %d (%s)\n", n, n == 2 ? "TX beklerken uyumadan + gonderim akarken kisa uyku" : n ? "TX beklerken uyumadan yokla" : "kapali");
 	return 0;
 }
 static const struct kernel_param_ops kk_p2_ops = { .set = kk_p2_yaz, .get = param_get_int };
 core_param_cb(kk_m3b_p2, &kk_p2_ops, &kk_m3b_p2, 0644);
-static atomic_t kk_txb_bolum = ATOMIC_INIT(0), kk_txb_p2 = ATOMIC_INIT(0);
+static atomic_t kk_txb_bolum = ATOMIC_INIT(0), kk_txb_p2 = ATOMIC_INIT(0), kk_txb_p2tx = ATOMIC_INIT(0);
 static atomic_t kk_txb_uyku[3] = { ATOMIC_INIT(0), ATOMIC_INIT(0), ATOMIC_INIT(0) };
 static atomic64_t kk_txb_ms_top = ATOMIC64_INIT(0);
 static atomic_t kk_txb_ms_azami = ATOMIC_INIT(0), kk_txb_uzun = ATOMIC_INIT(0);
@@ -423,7 +423,7 @@ static int kk_yokla(void *v)
 	struct oal_sdio *s = oal_get_sdio_default_handler();
 	struct hcc_handler *hcc = hcc_get_default_handler();
 	unsigned long son = jiffies, bekle_ms;
-	int ret, karar, adim, bekle = 0;
+	int ret, karar, adim, bekle = 0, son_tp = atomic_read(&kk_hiz_tx_paket), tp;
 	u32 dr;
 	ktime_t dilim;
 	struct kk_hiz_ozet oz = { .j = jiffies };
@@ -469,6 +469,12 @@ static int kk_yokla(void *v)
 			karar = KK_YK_UYU_NORMAL;
 		if (karar == KK_YK_UYU_NORMAL && time_after(jiffies, son + HZ))
 			karar = KK_YK_UYU_BOS;	/* RX kapaliyken de eski davranis */
+		tp = atomic_read(&kk_hiz_tx_paket);	/* G80 P2 kip 2: gonderim akiyorsa kisa uyku */
+		if (kk_yk_p2_tx(karar, READ_ONCE(kk_m3b_p2), tp != son_tp) != karar) {
+			karar = KK_YK_UYU_KISA;
+			atomic_inc(&kk_txb_p2tx);
+		}
+		son_tp = tp;
 		if (time_after(jiffies, oz.j + KK_LOG_ARALIK_S * HZ))
 			kk_hiz_ozet_bas(&oz);
 		atomic_inc(&kk_yk_uyku[karar - KK_YK_UYU_KISA]);
@@ -665,14 +671,14 @@ static ssize_t tx_show(struct kobject *k, struct kobj_attribute *a, char *b)
 
 	if (!hcc)
 		return sysfs_emit(b, "hcc=yok\n");
-	n = sysfs_emit(b, "p2=%d bekle_bolum=%d bekle_ms_top=%lld bekle_ms_azami=%d bekle_uzun=%d bekle_simdi_ms=%lld kuyruk=%u kredi=%u flowctrl=%s flowctrl_on=%u flowctrl_off=%u flowctrl_reset=%u kredi_guncelleme=%u bekle_uyku_kisa=%d bekle_uyku_normal=%d bekle_uyku_bos=%d p2_okuma=%d\n",
+	n = sysfs_emit(b, "p2=%d bekle_bolum=%d bekle_ms_top=%lld bekle_ms_azami=%d bekle_uzun=%d bekle_simdi_ms=%lld kuyruk=%u kredi=%u flowctrl=%s flowctrl_on=%u flowctrl_off=%u flowctrl_reset=%u kredi_guncelleme=%u bekle_uyku_kisa=%d bekle_uyku_normal=%d bekle_uyku_bos=%d p2_okuma=%d p2_tx_kisa=%d\n",
 		READ_ONCE(kk_m3b_p2), atomic_read(&kk_txb_bolum), (long long)atomic64_read(&kk_txb_ms_top),
 		atomic_read(&kk_txb_ms_azami), atomic_read(&kk_txb_uzun), bas ? (long long)ktime_ms_delta(ktime_get(), bas) : 0LL,
 		READ_ONCE(kk_txb_kuyruk), hcc->hcc_transer_info.tx_flow_ctrl.uc_hipriority_cnt,
 		hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_flag == D2H_MSG_FLOWCTRL_ON ? "on" : "off",
 		hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_on_count, hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_off_count,
 		hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_reset_count, hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_hipri_update_count,
-		atomic_read(&kk_txb_uyku[0]), atomic_read(&kk_txb_uyku[1]), atomic_read(&kk_txb_uyku[2]), atomic_read(&kk_txb_p2));
+		atomic_read(&kk_txb_uyku[0]), atomic_read(&kk_txb_uyku[1]), atomic_read(&kk_txb_uyku[2]), atomic_read(&kk_txb_p2), atomic_read(&kk_txb_p2tx));
 	n--;	/* satir sonunu kaldir, kuyruk ozetini ekle */
 	b[n++] = ' ';
 	n += kk_hcc_kuyruk_yaz(hcc, b + n, PAGE_SIZE - n - 2);

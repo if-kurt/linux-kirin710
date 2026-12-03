@@ -326,7 +326,7 @@ struct kk_hiz_ozet { u64 rx_b, tx_b; int rx_p, tx_p, tur, uy; unsigned long j; }
 /* G76 P sayaclari (kk_yokla): veri isleyen okuma, ardisik (uyumadan) okuma, uyku sayisi [kisa, normal, bos] = uyanma */
 static atomic_t kk_yk_veri = ATOMIC_INIT(0), kk_yk_ardisik = ATOMIC_INIT(0);
 static atomic_t kk_yk_uyku[3] = { ATOMIC_INIT(0), ATOMIC_INIT(0), ATOMIC_INIT(0) };
-static int kk_m3b_yoklama_kip = 1;
+static int kk_m3b_yoklama_kip = 2;	/* G81: varsayilan kesme kipi (kesme yoksa kip 1 gibi davranir) */
 static int kk_yk_uyanma(void)
 {
 	return atomic_read(&kk_yk_uyku[0]) + atomic_read(&kk_yk_uyku[1]) + atomic_read(&kk_yk_uyku[2]);
@@ -464,7 +464,7 @@ static struct kobj_attribute kk_aogpio_attr = __ATTR_RO(aogpio);
  * kesme kapatilir (disable_irq_nosync), firtina=1, yoklama kip 1 gibi davranir; kayit kmsg'ye.
  */
 #define KK_KES_ISR_AZAMI	5000
-static int kk_m3b_kesme;
+static int kk_m3b_kesme = 1;	/* G81: acilista m3b baslarken istenir (kk_bas); basarisizsa 0 */
 static DEFINE_MUTEX(kk_kes_kilit);
 static struct gpio_desc *kk_kes_gd;
 static int kk_kes_irq = -1;
@@ -781,6 +781,8 @@ static int kk_bas(void *v)
 		kk_m3b_dur("yoklama is parcacigi");
 		return 0;
 	}
+	if (READ_ONCE(kk_m3b_kesme) && kk_kesme_ayarla(1))	/* G81: wake pini kesmesi; olmazsa kip 2 kip 1 gibi */
+		WRITE_ONCE(kk_m3b_kesme, 0);
 	kk_asama = 2;
 	/* G56 M3b-2: 4.9'da firmware_cfg_init (plat_firmware.c:2037) ayırır; M3b o yolu çağırmaz. Yalnız kzalloc (plat_cali.c:176-190). */
 	BUILD_BUG_ON(sizeof(oal_cali_param_stru) != 1944);	/* yukleme 1940 = G55 Oops x21 0x794 */

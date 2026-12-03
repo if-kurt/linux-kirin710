@@ -585,8 +585,9 @@ OAL_STATIC netdev_tx_t kk_m3c_xmit(struct sk_buff *skb, struct net_device *dev)
  * (G79/G80 "takilan gonderim"). Calisma aninda anahtar /sys/module/hi1102_plat/parameters/kk_m3b_kuyruk:
  *   0 = cekirdek hash'i (G55-G79 davranisi), 1 = hepsi WLAN_NORMAL_QUEUE (DATA_LO), 2 = 4.9 siniflandiricisi
  *   (oal_netbuf_select_queue: TCP veri / TCP ACK / UDP TOS / DHCP). Yeni HCC ileti turu yok; yalniz host kuyrugu.
+ *   Varsayilan 2 (G80 ABAB: 0'da 3/20 gonderim ~300-700 KB/s'ye takildi, 2'de 0/20).
  */
-static int kk_m3b_kuyruk;
+static int kk_m3b_kuyruk = 2;
 static int kk_kuyruk_yaz(const char *v, const struct kernel_param *kp)
 {
     int n, r = kstrtoint(v, 0, &n);

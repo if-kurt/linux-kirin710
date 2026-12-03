@@ -365,7 +365,7 @@ int kk_wal_kuyruk_yaz(char *b, int n);	/* wal_linux_ioctl.c (G80 kuyruk secimi) 
  * denetimi/kredi yuzunden gonderilemiyor (kk_hcc_tx_bekliyor). Bolum sayisi, toplam/en uzun sure, bolum icinde secilen
  * uykular (kisa/normal/bos), P2 ile uyumadan surulen okuma. P2 anahtari: /sys/module/hi1102_plat/parameters/kk_m3b_p2 (0/1).
  */
-static int kk_m3b_p2;
+static int kk_m3b_p2 = 1;	/* G80: varsayilan 1 (ABAB'da kucuk kazanc, bosta uyanma/CPU ayni); 2 kazanc vermedi */
 static int kk_p2_yaz(const char *v, const struct kernel_param *kp)
 {
 	int n, r = kstrtoint(v, 0, &n);

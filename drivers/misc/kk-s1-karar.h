@@ -5,7 +5,7 @@
  * Aynı dosya hem çekirdek sürücülerinde (kk-i2c3-kapi.c, kk-lm36274.c, kk-ddr-oy.c, kk-guc-teshis.c) hem
  * kullanıcı alanı birim testinde (work/g47/s1/birim) derlenir: sınanan kod = cihazdaki kod.
  *
- * Onaylı kararlar (Beyin + Furkan, G47; aynen):
+ * Onaylı kararlar (G47; aynen):
  *  - E0/E1: i2c3 kapı/pinmux durumunu oku; gerekiyorsa G40 desenle aç (yalnız i2c3'ün kendi kapı/reset/pinmux
  *    bitleri). LM36274'ten yalnız okuma (yalnız 0x11 adresi, adres taraması yok).
  *  - E2: yalnız LM36274 parlaklık yazmaçları 0x04/0x05 yazılır; A/B için açılışta okunan bootloader değerine geri

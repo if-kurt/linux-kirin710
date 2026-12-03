@@ -9,7 +9,7 @@
  *  - Bant dinlenik voltajla (OCV): alt = %50 (4.9 pil profili desaysony_3240_110k_4400_25, 25 °C: 3844 mV),
  *    üst = %60 (4.9 ölçümü 3929 mV). OCV örneği yalnız dinlenmeden sonra ve |ibat| küçükken alınır.
  *    Şarj pencereli: en çok "pencere" açık, sonra kapalı "dinlenme", sonra OCV.
- *  - G40 (pencere taşması, Furkan kararı seçenek 1): pencere boyu OCV'nin üst eşiğe uzaklığına göre.
+ *  - G40 (pencere taşması, karar seçenek 1): pencere boyu OCV'nin üst eşiğe uzaklığına göre.
  *    Taze OCV ile üst - OCV >= yakin_mv (45 mV) ise tam pencere (1200 sn); daha yakınsa ya da taze OCV yoksa
  *    (yük altında başlatma) kısa pencere (300 sn). En kötü durum (ICHG 500 mA, FCC 3291 mAh): kısa pencere
  *    41,7 mAh = %1,27 -> eşiğin hemen altından başlasa bile taşma <= ~%1,3; tam pencere 166,7 mAh = %5,06 ve
@@ -17,12 +17,12 @@
  *  - Pil sıcaklığı >= sıcak (42 °C) -> kapalı; < soğuk (38 °C) olunca dinlenmeye dönülür.
  *    Sıcaklık geçersizse şarj kapalı.
  *  - Sigorta: kk_sarj_sigorta() reboot'tan önce CHG_EN=0'ı zaman aşımlı dener; reboot gecikmez.
- *  - G43 kapanış kancası (Furkan kararı): reboot notifier; politika SARJ'daysa sigorta yoluyla aynı iş
+ *  - G43 kapanış kancası (karar): reboot notifier; politika SARJ'daysa sigorta yoluyla aynı iş
  *    (CHG_EN=0 + geri okuma, 300 ms zaman aşımı; tutmazsa reboot gecikmez). SARJ'da değilse yazma yok.
  *    Her durumda politika durdurulur (artık CHG_EN=1 yazılmaz, beslenmez). Panikte çalışmaz (emergency_restart
  *    notifier çağırmaz); orada WDT <= 40 sn'de keser.
  *  - sysfs eşikleri yalnız daraltılabilir; her geçiş ve her eşik değişikliği loglanır.
- *  - G42 (Faz 3, Furkan kararı): WDT katmanı AÇIK + besleme. Yazma kümesi: 0x90 (yalnız CHG_EN), 0xE9 (yalnız [1:0]),
+ *  - G42 (Faz 3, karar): WDT katmanı AÇIK + besleme. Yazma kümesi: 0x90 (yalnız CHG_EN), 0xE9 (yalnız [1:0]),
  *    0xE8 (yalnız besleme, 4.9 hi6523_reset_watchdog_timer birebir: oku -> b0=1 -> yaz).
  *    Pencere başı: 0xE9=3 -> geri okuma -> CHG_EN=1 -> geri okuma -> hemen ilk besleme. WDT kurulamazsa CHG_EN yazılmaz.
  *    Besleme <= besleme_sn (10, en çok 20) sn'de bir ve YALNIZ sağlıklıyken: SARJ durumu; geçerli ve eşik altı sıcaklık;

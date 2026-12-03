@@ -4,7 +4,7 @@
  * Politika yok, WDT beslemesi (0xE8) yok. Yalnız CONFIG_KK_HI6523_DENEY ile derlenir.
  *
  * sysfs <aygıt>/deney/baslat: "1" -> deney başlar (açılış başına bir kez); "0" -> sürüyorsa erken bitirir.
- * G41 sırası (Furkan onayı; Faz 1'de çip WDT'si ~60 sn'de kendiliğinden 0'a düştü):
+ * G41 sırası (onay; Faz 1'de çip WDT'si ~60 sn'de kendiliğinden 0'a düştü):
  *   t=0  parametre kapısı (taze 0x60/0x91/0x92: VTERM <= 4400, ICHG <= 500, IIN <= 470). CHG_EN zaten 1 ise
  *        ya da kapı tutmazsa deney YAPILMAZ (yazma yok).
  *        1. 0x90 oku-değiştir-yaz CHG_EN=1 -> geri okuma (farklıysa hemen 0, biter).

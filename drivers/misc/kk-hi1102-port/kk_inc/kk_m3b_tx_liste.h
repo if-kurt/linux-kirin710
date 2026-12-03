@@ -124,7 +124,7 @@ static const char *kk_m3b_tx_izinli(unsigned int main_type, unsigned int sub_typ
 
 #ifdef CONFIG_KK_HI1102_M3C
 /*
- * G57 M3c (Beyin G57 çerçevesi; G56 taslağından daraltıldı): M3b listesinin ÜSTÜNE bağlanma türleri. Kaynak TASARIM-M3C.md §1.4
+ * G57 M3c (G57 çerçevesi; G56 taslağından daraltıldı): M3b listesinin ÜSTÜNE bağlanma türleri. Kaynak TASARIM-M3C.md §1.4
  * (4.9 dosya:satır). Dönüş: NULL = M3c listesinde; *sinif = kayıt adı; *gizli = 1 ise yük onaltılık BASILMAZ.
  * CİHAZDA M3c türlerinin HİÇBİRİ onaltılık basılmaz (SSID / BSSID / anahtar / IP içerebilir); yalnız QEMU'da (M3C_QEMU)
  * gizli olmayan sınıflar basılır (tel düzeni kanıtı). Liste dışı / değer dışı -> RED + DUR (kk_m3b.c).

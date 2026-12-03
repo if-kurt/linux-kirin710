@@ -15,7 +15,7 @@
  *   kk-sarj kapanış kancası dahil).
  * sysfs (pil/): durum (RO); esik_k1_mv/esik_k2_mv/esik_k3_mv/taban_mv yalnız YÜKSELTİLEBİLİR (daha erken davranır);
  *   kritik_eylem yalnız "gunluk"a çekilebilir. Diğer her yazma -EPERM.
- * G55 CONFIG_KK_PIL_KORUMA_YALNIZ_LOG (Beyin: "yalnız log kipi, eylem yok"): kademeler hesaplanır ve yalnız loglanır.
+ * G55 CONFIG_KK_PIL_KORUMA_YALNIZ_LOG (karar: "yalnız log kipi, eylem yok"): kademeler hesaplanır ve yalnız loglanır.
  *   freq_qos tavanı, kademe uevent'i ve K3 eylemleri (ksys_sync, kernel_restart, orderly_poweroff, kernel_power_off)
  *   DERLENMEZ (#if); DT "karakutu,pil-kritik-eylem" yok sayılır (hep "gunluk"). Kanıt: kk-pil-koruma.o tanımsız
  *   sembollerinde bu işlevler yok (build.sh nesne denetimi).

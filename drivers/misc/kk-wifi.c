@@ -11,7 +11,7 @@
  * sdio_claim_host / sdio_enable_func / sdio_readb / sdio_writeb / sdio_memcpy_* ÇAĞRILMAZ (build denetimi: nesnede yok).
  * Kart açma (Faz B) kk-sdio-kapi'nin işi olarak kalır (tek yazan). İndirme ve HCC (kk-hcc.h) M3a'da bağlanır.
  *
- * G54 M3a (CONFIG_KK_HI1102_M3A; Furkan onayı G54 (i)): probe bağlandıktan sonra (kimlik + id_table yeniden denetimi)
+ * G54 M3a (CONFIG_KK_HI1102_M3A; onay G54 (i)): probe bağlandıktan sonra (kimlik + id_table yeniden denetimi)
  * fn1'i kk-hi1102-yukle motoruna verir (kk_hi1102_m3a_baslat: A0-A9 = P-D/M2c kip 2 + A9 kesme servisi, A10 = hcc_enable
  * eşdeğeri + HCC alımı). Bu dosya yine SDIO G/Ç yapmaz (motor kk_h_yaz/okuma ilkellerinde). Not: 6.12 sdio_bus_probe
  * drv->probe'dan ÖNCE sdio_set_block_size(func, 0) çağırır (sdio_bus.c): min(func->max_blksize, host, 512) = 512 (P-D A9

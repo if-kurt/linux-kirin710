@@ -695,7 +695,7 @@ config KK_PIL_KORUMA_YALNIZ_LOG
 	bool "Kara Kutu: low battery protection LOG ONLY (no actions compiled in)"
 	depends on KK_PIL_KORUMA
 	help
-	  Kara Kutu (G55, Beyin: "yalniz log kipi, eylem yok"): levels are computed
+	  Kara Kutu (G55, karar: "yalniz log kipi, eylem yok"): levels are computed
 	  and logged only. The cpufreq ceiling (freq_qos), the level uevent and the
 	  K3 actions (ksys_sync, kernel_restart, orderly_poweroff,
 	  kernel_power_off) are NOT compiled in; DT "karakutu,pil-kritik-eylem" is
@@ -889,7 +889,7 @@ config KK_HI1102_M3C
 	bool "Kara Kutu: Hi1102 M3c (connect to one AP: open/WPA2-PSK, passive scan only)"
 	depends on KK_HI1102_M3B
 	help
-	  Kara Kutu (G57 M3c, Beyin framework G57): registers cfg80211
+	  Kara Kutu (G57 M3c, G57 framework): registers cfg80211
 	  connect/disconnect/add_key/del_key/set_default_key on top of M3b,
 	  opens the data path behind an L3 whitelist (EAPOL, ARP, DHCP client,
 	  ICMP echo on-link), widens the HCC transmit whitelist to the M3c list

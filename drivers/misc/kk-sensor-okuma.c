@@ -8,7 +8,7 @@
  *   - pil akımı: coul CURRENT 0x2D2/0x2D3 (işaretli); uA = kod*5000000/10661*10/r_coul_mohm; + = deşarj.
  *   - CPU frekans oyu PMCTRL 0x2DC, SCTRL 0x41C (ham).
  *
- * G35 (Tur 2, Furkan onaylı):
+ * G35 (Tur 2, onaylı):
  *   - Pil sıcaklığı (C sınıfı): LPM3'e HKADC isteği, 4.9 hisi_adc.c + hisi_mailbox_dev.c ile BİREBİR:
  *       TX mailbox-16 (AP src bit0 -> LPM3 des bit3), AUTO_ACK, DATA0 = 0x000B020C, DATA1 = kanal (10);
  *       RX mailbox-0 (GIC SPI 197): üst bilgi 0x080B020C, DATA1 [7:0] kanal, [15:8] hata, [31:16] ham değer.

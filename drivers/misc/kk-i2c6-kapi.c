@@ -6,7 +6,7 @@
  * i2c6 saat kapısı ve reset durumu, pinmux ve pinconf (gpio212/213) okunur.
  *
  * G39: bootloader i2c6'yı KAPALI bırakıyor (CRG kapısı bit 27 = 0, pinmux 0 = GPIO).
- * G40 (Furkan onayı, G39.A4): durum uygun değilse, 4.9'un açılışta yaptığı üç adım SIRAYLA ve her yazmadan
+ * G40 (onay, G39.A4): durum uygun değilse, 4.9'un açılışta yaptığı üç adım SIRAYLA ve her yazmadan
  * sonra GERİ OKUYARAK yapılır:
  *   1. CRG: yalnız kapı+0x0 (PEREN, 0xffd7e000+0x10) <- BIT(27) (tek yazma; 1 yazılan bit açılır). PERDIS
  *      (+0x14) ve reset yazmaçlarına ASLA yazılmaz. Sonra durum (+0x18) bit 27 = 1 olmalı ve başka bit

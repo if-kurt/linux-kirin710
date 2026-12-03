@@ -3,14 +3,14 @@
  * Kara Kutu G48 P1: LM36274 (i2c3, 0x11) ÜRETİM kipi — KARAR, BEYAZ LİSTE ve SIRA mantığı. Donanım erişimi yok:
  * okuma/yazma çağıranın verdiği geri çağırmalarla. Aynı dosya hem çekirdek sürücüsünde (kk-lm36274.c) hem kullanıcı
  * alanı birim testinde (work/g48/p1/birim-lm) derlenir: sınanan kod = cihazdaki kod.
- * G47 S1'in kk-s1-karar.h LM bölümünden türetildi; farklar (Beyin + Furkan, G48 P1 onayı):
+ * G47 S1'in kk-s1-karar.h LM bölümünden türetildi; farklar (G48 P1 onayı):
  *  - 0x0F (arıza bayrakları; okununca silinen bayrak yazmacı, hi6523 0x0C-0x0F ilkesi) HİÇBİR YOLDA okunmaz:
  *    kk_lm_okunur() 0x0F'i dışlar, sürücünün tek okuma işlevi bunu ayrıca denetler.
  *  - Beyaz liste yalnız {0x04 <- 0, 0x05 <- 0}. Açılış değerine geri yazma ('geri') YOK: işlev de komut da yok.
  *  - 'kapat' başarısızsa kilit; başka yazma yok (S1 açılış değerlerini geri yazıyordu). Reboot bootloader değerini
  *    (0x04/0x9C = 1252/2047) yeniden kurar.
  *  - Açılış başına en çok 2 yazma (KK_LM_YAZMA_SINIR); durum makinesi zaten bunu sağlar, sayaç ikinci emniyet.
- * Onay (Furkan, aynen): "P1'de arka ışığın bekçiyle otomatik kapanması (yalnız onaylı yazmalar: i2c3 kapısı +
+ * Onay (aynen): "P1'de arka ışığın bekçiyle otomatik kapanması (yalnız onaylı yazmalar: i2c3 kapısı +
  * LM36274 0x04/0x05 <- 0)."
  */
 #ifndef KK_P1_LM_KARAR_H

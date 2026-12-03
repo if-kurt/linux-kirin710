@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Kara Kutu G57 M3c: ana hatta Hi1102 ile TEK AP'ye bağlanma (açık / WPA2-PSK), Beyin G57 çerçevesi.
+ * Kara Kutu G57 M3c: ana hatta Hi1102 ile TEK AP'ye bağlanma (açık / WPA2-PSK), G57 çerçevesi.
  * Bu dosya port başlığı kullanmaz (yalnız çekirdek API'si): kapıların ortak durumu + veri (L3) süzgeci + sayaçlar.
  *
  *  - kendi MAC (wlan0 = MIB StationID; wal_set_mac_addr / wal_set_random_mac_to_mib) ve onaylı BSSID (connect kapısı)

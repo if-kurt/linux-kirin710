@@ -19,7 +19,7 @@
  *   3. P1 PMIC 0x3E (clk_pmu32kb, b0 en_32k_bt). 0x01 ise yazma yok. Değilse:
  *        - CONFIG_KK_SDIO_KAPI_PMIC_YAZ=n: YAZMA YOLU DERLENMEZ -> DUR (0 yazma).
  *        - =y, cmdline kk_sdio_kapi.pmic_yaz=1 YOK: -> DUR (0 yazma).
- *        - =y ve kk_sdio_kapi.pmic_yaz=1 (W1, Furkan onayı G47): oku-değiştir-yaz yalnız 0x00 -> 0x01 (yazmadan hemen
+ *        - =y ve kk_sdio_kapi.pmic_yaz=1 (W1, onay G47): oku-değiştir-yaz yalnız 0x00 -> 0x01 (yazmadan hemen
  *          önce 0x3D/0x3E/0x3F taze okunur, döküm ile aynı olmalı); TEK yazma yeri kk_pmic_yaz_tek; ardından HER
  *          DURUMDA (regmap hata dönse de) P1'in kendi geri okuması: 0x3E = 0x01 ve 0x3D/0x3F değişmemiş.
  *          G47 GERİ ALMA KURALI: 0x3E <- 0x00 YALNIZ P1'in kendi geri okuması tutmazsa (okunamaz ya da beklenen

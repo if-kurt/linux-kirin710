@@ -25,20 +25,20 @@
  * içeriği tablodaki metin / gömülü ikilinin tablodaki dilimi / sıfır cali ile bayt bayt aynı olmalı, dolgu sıfır.
  * Yeni SoC yazması YOK (MMIO 0, PMIC 0, GPIO 0).
  *
- * G51 M2c-A (Furkan onayı "M2c ikinci deneme: A"): kip 2'de (1) A6'dan sonra 4.9 sırasıyla READM 0x50000744 64 (F3; yanıt
+ * G51 M2c-A (onay "M2c ikinci deneme: A"): kip 2'de (1) A6'dan sonra 4.9 sırasıyla READM 0x50000744 64 (F3; yanıt
  * yalnız kaydedilir), (2) 6 × READM <adr> 64 RAM geri okuması, beklenen firmware/cali baytlarıyla memcmp (G52 M2c-A':
  * CALI'den sonra, R6'dan önce; 6/6 tutmazsa R6-R12 ve QUIT GÖNDERİLMEZ -> DUR), (3) A9 son tarihi ktime ile 20 sn
  * (4.9 HOST_WAIT_BOTTOM_INIT_TIMEOUT), yoklama aralığı ve döngü gövdesi G50 ile aynı, (4) A9 sonunda (HAZIR da DUR da)
  * teşhis: ext 80 B (ilk/ilk değişim/son), F1 0x08, CCCR 0x03, CCCR 0x05 (yalnız CMD52 okuma), süre ve yoklama sayısı.
  * Yeni türde yazma YOK.
  *
- * G53 P-D (Furkan onayı: "A9 -> 4.9 oal_sdio_do_isr eşdeğeri. Her ileti (msg != 0) için F1 0x2B okuma (ACK). DREADY'de F1
+ * G53 P-D (onay: "A9 -> 4.9 oal_sdio_do_isr eşdeğeri. Her ileti (msg != 0) için F1 0x2B okuma (ACK). DREADY'de F1
  * FIFO'dan xfer_count kadar CMD53 okuma (<= 512 B). Üst sınırlar: <= 8 ACK, <= 8 paket. RERROR, panik iletisi, tutarsız
  * uzunluk ya da sınır aşımında DUR. Çipe yeni yazma yok."): A9 her yoklamada ext'i okur; int_stat & 0x07 != 0 ise 4.9
  * sırasıyla MFARM + msg != 0 -> CMD52 OKUMA F1 0x2B (ACK), DREADY -> CMD53 OKUMA F1 0x00 (FIFO, sabit adres) xfer_count
  * bayt, sonra MFARM + msg b0 -> HAZIR. Bütün DUR denetimleri o turun okumalarından ÖNCE yapılır. kk_h_yaz çağrılmaz.
  *
- * G54 M3a (Furkan onayı G54 (i); CONFIG_KK_HI1102_M3A): motor kk-wifi.c'nin SDIO fonksiyon sürücüsüyle çalışır. Tetik
+ * G54 M3a (onay G54 (i); CONFIG_KK_HI1102_M3A): motor kk-wifi.c'nin SDIO fonksiyon sürücüsüyle çalışır. Tetik
  * /sys/kernel/kk_wifi/baslat (tek; açılış başına 1) -> sdio_register_driver -> probe (0x0296/0x5347, fn1, sdio-yalnız host;
  * yeniden denetim) -> kk_hi1102_m3a_baslat(fn1) -> iş kuyruğu: A0-A8 (P-D/M2c kip 2, bayt bayt aynı) -> A9 (P-D kesme
  * servisi, aynı; ek: her FIFO paketinin HCC başlığı çözülür, OAM sayılır, ilk paketin yükü TAM, sonrakilerin ilk 128 B'ı
@@ -139,8 +139,8 @@ static const char * const kk_hy_ad[] = { "?", "H1 CCCR 0x02 fn1 etkin", "H2 FBR1
 #define KK_H_INT_MASKE	0x07u
 #define KK_H_MSG_READY	0x01u	/* D2H_MSG_WLAN_READY = 0 (oal_sdio_comm.h:37) */
 #define KK_H_MSG_PANIK	0x80u	/* D2H_MSG_DEVICE_PANIC = 7 (oal_sdio_comm.h:44) */
-#define KK_H_A9_ACK_UST	8	/* Furkan onayı: <= 8 ACK (F1 0x2B CMD52 okuma) */
-#define KK_H_A9_VERI_UST 8	/* Furkan onayı: <= 8 paket (F1 FIFO CMD53 okuma) */
+#define KK_H_A9_ACK_UST	8	/* onay: <= 8 ACK (F1 0x2B CMD52 okuma) */
+#define KK_H_A9_VERI_UST 8	/* onay: <= 8 paket (F1 FIFO CMD53 okuma) */
 #define KK_H_A9_KESME_UST 16	/* eller (günlük sınırı): int_stat != 0 olan tur <= 16 (8 ACK + 8 paket ayrı turlarda) */
 #define KK_H_A9_HEX	64u	/* beyin: her paketin ilk 64 B'ı kayda */
 #if IS_ENABLED(CONFIG_KK_HI1102_M3A)
@@ -833,7 +833,7 @@ static u32 kk_h_bayt_tavan(struct kk_h *h)
 /*
  * G53 P-D: DREADY uzunluk denetimi (4.9 oal_sdio_build_rx_netbuf_list, OSH:830-872): dağıtım listesi comm_reg[i] << 5
  * (HISDIO_D2H_SCATT_BUFFLEN_ALIGN_BITS = 5, OCM:116), ilk sıfıra kadar, en çok 64; HISDIO_ALIGN_4_OR_BLK(toplam) == xfer_count
- * (OIF:43 = KK_H_HIZALA). Ek (Furkan onayı): xfer 1..512 ve tek bayt kipi CMD53. NULL = geçerli.
+ * (OIF:43 = KK_H_HIZALA). Ek (onay): xfer 1..512 ve tek bayt kipi CMD53. NULL = geçerli.
  */
 static const char *kk_h_a9_uzunluk(struct kk_h *h, u32 xfer, u32 *top, int *pn)
 {
@@ -1099,7 +1099,7 @@ static noinline int kk_h_a9(struct kk_h *h)
  * G54 M3a A10: hcc_enable eşdeğeri + HCC alım evresi. 4.9 wlan_power_on (plat_pm.c:1179) READY'den sonra
  * hcc_enable(hcc, TRUE) çağırır; hcc_enable (oal_hcc_host.c:1256-1281) YALNIZ host durumudur (kuyrukları boşaltır, tx akış
  * denetimini açar, durum HCC_ON) — tele erişmez. Burada tx yolu derlenmediği için kuyruk yok; durum bayrağı kayda geçer.
- * PM (wlan_pm_enable, g_wlan_pm_switch) yok: uyku zamanlayıcısı, 0xF0 <- 1, H2D SLEEP_REQ yok (Furkan onayı: pm_switch 0).
+ * PM (wlan_pm_enable, g_wlan_pm_switch) yok: uyku zamanlayıcısı, 0xF0 <- 1, H2D SLEEP_REQ yok (onay: pm_switch 0).
  * Ardından KK_H_A10_MS boyunca A9 ile AYNI kesme servisi (her MFARM + msg != 0 -> F1 0x2B ACK okuması; DREADY -> FIFO okuması
  * + HCC çözümü). DUR denetimleri her turun okumalarından ÖNCE (A9 ile aynı): RERROR, PANIC, kesme > 16, ACK 8, VERI 8,
  * uzunluk tutarsız; okuma hatası -> DUR. READY biti yeniden gelirse yalnız kayda (bilgi). Aralık 10 ms; 1 sn iletisizse

@@ -618,7 +618,7 @@ struct dw_mci_drv_data {
 };
 
 /*
- * Kara Kutu G51 M2c-B (Furkan onayı "B"): 4.9 DT'sindeki caps-wifi-no-lowpwr karşılığı. CONFIG_KK_DWMMC_NO_LOW_PWR=y
+ * Kara Kutu G51 M2c-B (onay "B"): 4.9 DT'sindeki caps-wifi-no-lowpwr karşılığı. CONFIG_KK_DWMMC_NO_LOW_PWR=y
  * VE düğümde "karakutu,no-low-pwr" varsa slot DW_MMC_CARD_NO_LOW_PWR bitiyle başlar -> dw_mci_setup_bus() CLKENA'ya
  * LOW_PWR (b16) koymaz: CLKENA = SDMMC_CLKEN_ENABLE << 0 = 0x00000001 (kart saati boşta durmaz). Seçenek kapalıyken
  * makro yalnız mmc_of_parse() dönüşünü geçirir (dw_mmc.o G50 ile bayt bayt aynı; satır numaraları değişmez: bu blok

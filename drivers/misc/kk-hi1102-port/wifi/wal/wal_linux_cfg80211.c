@@ -4596,7 +4596,7 @@ oal_void wal_cfg80211_unregister_netdev(oal_net_device_stru *pst_net_dev)
 }
 
 
-/* G54 M3a P3+P4 (Furkan onayi G54 (i)): P2P kapaliyken add/del_virtual_intf KAYDEDILMEZ (derlenmez; cfg80211
+/* G54 M3a P3+P4 (onay G54 (i)): P2P kapaliyken add/del_virtual_intf KAYDEDILMEZ (derlenmez; cfg80211
  * NEW/DEL_INTERFACE -EOPNOTSUPP doner). STA'da wlan0 surucu init'inde olusur. P2P acikken kod aynen (yansiz). */
 #ifdef _PRE_WLAN_FEATURE_P2P
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
@@ -6442,7 +6442,7 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_scan(oal_wiphy_stru *pst_wiphy, oal_cfg8021
 }
 #ifdef CONFIG_KK_HI1102_M3C
 extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c */
-/* Kara Kutu G57 M3c (Beyin G57 cercevesi; G56 taslagindan): connect/disconnect + anahtar op'lari. Kapilar (TASARIM-M3C §1.2):
+/* Kara Kutu G57 M3c (G57 cercevesi; G56 taslagindan): connect/disconnect + anahtar op'lari. Kapilar (TASARIM-M3C §1.2):
    (a) BSS son 30 sn icinde PASIF taramada duyulmus olmali (cfg80211_get_bss: suresi dolan BSS donmez) -> beacon duyulmadan yayin yok;
    (b) kanal 2,4 GHz (M3c-1), RADAR (DFS) / DISABLED degil; NO_IR bayragi korunur (self-managed, beacon ipucu yok);
    (c) yalniz acik sistem (OPEN / AUTOMATIC), WEP yok, MFP yok; guvenlik ya yok (acik ag) ya da yalniz WPA2-PSK + CCMP

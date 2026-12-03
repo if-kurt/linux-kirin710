@@ -360,6 +360,97 @@ static const struct kernel_param_ops kk_yk_kip_ops = { .set = kk_yk_kip_yaz, .ge
 core_param_cb(kk_m3b_yoklama_kip, &kk_yk_kip_ops, &kk_m3b_yoklama_kip, 0644);
 
 int kk_wal_kuyruk_yaz(char *b, int n);	/* wal_linux_ioctl.c (G80 kuyruk secimi) */
+
+/*
+ * G81 K0: AO GPIO bankasi (PL061 fff0f000; Hi1102 wake/veri pini = pin 3) YALNIZ OKUMA. Hicbir yazmaca yazilmaz (GPIOIC dahil).
+ * Once SCTRL SCPERCLKEN0/SCPERSTAT0 (fff0a000 + 0x168/0x16c) b21 pclk_ao_gpio4 okunur; ikisi de 1 degilse banka HIC okunmaz
+ * (kapali saatli blok okumasi SError riski). Anahtar hi1102_plat.kk_m3b_pin3 (0 kapali, 1 yoklama turunda pin 3 ornegi).
+ */
+#define KK_AOG_FIZ	0xfff0f000
+#define KK_SC_FIZ	0xfff0a000
+#define KK_SC_PERCLKEN0	0x168
+#define KK_SC_PERSTAT0	0x16c
+static void __iomem *kk_aog;		/* NULL = saat dogrulanmadi / eslenmedi */
+static int kk_aog_durum;		/* 0 denenmedi, 1 hazir, -1 saat kapali, -2 esleme yok */
+static u32 kk_aog_sc_en, kk_aog_sc_st;
+static int kk_m3b_pin3;
+core_param(kk_m3b_pin3, kk_m3b_pin3, int, 0644);
+static atomic_t kk_p3_tur = ATOMIC_INIT(0), kk_p3_yuksek = ATOMIC_INIT(0), kk_p3_yuksek_veri = ATOMIC_INIT(0);
+static atomic_t kk_p3_dusuk_veri = ATOMIC_INIT(0), kk_p3_sonra_yuksek = ATOMIC_INIT(0), kk_p3_degisim = ATOMIC_INIT(0);
+static int kk_p3_son = -1;
+
+static int kk_aog_hazirla(void)
+{
+	void __iomem *sc;
+
+	if (kk_aog_durum)
+		return kk_aog_durum;
+	sc = ioremap(KK_SC_FIZ, 0x1000);
+	if (!sc)
+		return kk_aog_durum = -2;
+	kk_aog_sc_en = readl(sc + KK_SC_PERCLKEN0);
+	kk_aog_sc_st = readl(sc + KK_SC_PERSTAT0);
+	iounmap(sc);
+	if (!(kk_aog_sc_en & BIT(21)) || !(kk_aog_sc_st & BIT(21))) {
+		pr_warn("kk: m3b: aogpio: pclk_ao_gpio4 KAPALI (SCPERCLKEN0=0x%08x SCPERSTAT0=0x%08x) -> banka okunmaz\n",
+			kk_aog_sc_en, kk_aog_sc_st);
+		return kk_aog_durum = -1;
+	}
+	kk_aog = ioremap(KK_AOG_FIZ, 0x1000);
+	if (!kk_aog)
+		return kk_aog_durum = -2;
+	pr_info("kk: m3b: aogpio: pclk_ao_gpio4 acik (SCPERCLKEN0=0x%08x SCPERSTAT0=0x%08x); fff0f000 yalniz okuma\n",
+		kk_aog_sc_en, kk_aog_sc_st);
+	return kk_aog_durum = 1;
+}
+
+/* pin 3 duzeyi: PL061 DATA adres maskeli okuma (adres bitleri [9:2] = maske; 0x20 = yalniz bit 3) */
+static int kk_p3_oku(void)
+{
+	return (readl(kk_aog + (BIT(3) << 2)) >> 3) & 1;
+}
+
+static void kk_p3_ornek(int once, int veri)
+{
+	int sonra = kk_p3_oku();
+
+	atomic_inc(&kk_p3_tur);
+	if (once) {
+		atomic_inc(&kk_p3_yuksek);
+		if (veri)
+			atomic_inc(&kk_p3_yuksek_veri);
+	} else if (veri) {
+		atomic_inc(&kk_p3_dusuk_veri);
+	}
+	if (sonra)
+		atomic_inc(&kk_p3_sonra_yuksek);
+	if (kk_p3_son >= 0 && once != kk_p3_son)
+		atomic_inc(&kk_p3_degisim);
+	kk_p3_son = sonra;
+}
+
+static ssize_t aogpio_show(struct kobject *k, struct kobj_attribute *a, char *b)
+{
+	int n, i;
+	static const u16 off[] = { 0x3fc, 0x400, 0x404, 0x408, 0x40c, 0x410, 0x414, 0x418 };
+	static const char * const ad[] = { "DATA", "DIR", "IS", "IBE", "IEV", "IE", "RIS", "MIS" };
+
+	if (kk_aog_hazirla() != 1)
+		return sysfs_emit(b, "durum=%d sc_perclken0=0x%08x sc_perstat0=0x%08x (banka okunmadi)\n", kk_aog_durum,
+				  kk_aog_sc_en, kk_aog_sc_st);
+	n = sysfs_emit(b, "durum=1 sc_perclken0=0x%08x sc_perstat0=0x%08x", kk_aog_sc_en, kk_aog_sc_st);
+	for (i = 0; i < ARRAY_SIZE(off); i++)
+		n += sysfs_emit_at(b, n, " %s=0x%02x", ad[i], readl(kk_aog + off[i]) & 0xff);
+	n += sysfs_emit_at(b, n, " PID=%02x%02x%02x%02x CID=%02x%02x%02x%02x", readl(kk_aog + 0xfec) & 0xff, readl(kk_aog + 0xfe8) & 0xff,
+			   readl(kk_aog + 0xfe4) & 0xff, readl(kk_aog + 0xfe0) & 0xff, readl(kk_aog + 0xffc) & 0xff,
+			   readl(kk_aog + 0xff8) & 0xff, readl(kk_aog + 0xff4) & 0xff, readl(kk_aog + 0xff0) & 0xff);
+	n += sysfs_emit_at(b, n, " pin3_ornek=%d p3=%d tur=%d once_yuksek=%d once_yuksek_veri=%d once_dusuk_veri=%d sonra_yuksek=%d degisim=%d\n",
+			   READ_ONCE(kk_m3b_pin3), kk_p3_oku(), atomic_read(&kk_p3_tur), atomic_read(&kk_p3_yuksek),
+			   atomic_read(&kk_p3_yuksek_veri), atomic_read(&kk_p3_dusuk_veri), atomic_read(&kk_p3_sonra_yuksek),
+			   atomic_read(&kk_p3_degisim));
+	return n;
+}
+static struct kobj_attribute kk_aogpio_attr = __ATTR_RO(aogpio);
 /*
  * G80 gonderim teshisi (yalniz okuma/sayma; yoklama turunda olculur): TX bekleme bolumu = kuyrukta veri var ve akis
  * denetimi/kredi yuzunden gonderilemiyor (kk_hcc_tx_bekliyor). Bolum sayisi, toplam/en uzun sure, bolum icinde secilen
@@ -423,7 +514,7 @@ static int kk_yokla(void *v)
 	struct oal_sdio *s = oal_get_sdio_default_handler();
 	struct hcc_handler *hcc = hcc_get_default_handler();
 	unsigned long son = jiffies, bekle_ms;
-	int ret, karar, adim, bekle = 0, son_tp = atomic_read(&kk_hiz_tx_paket), tp;
+	int ret, karar, adim, bekle = 0, son_tp = atomic_read(&kk_hiz_tx_paket), tp, p3;
 	u32 dr;
 	ktime_t dilim;
 	struct kk_hiz_ozet oz = { .j = jiffies };
@@ -438,6 +529,7 @@ static int kk_yokla(void *v)
 			int kip = READ_ONCE(kk_m3b_yoklama_kip), veri;
 
 			dr = kk_dr(s);
+			p3 = (READ_ONCE(kk_m3b_pin3) && READ_ONCE(kk_aog_durum) == 1) ? kk_p3_oku() : -1;	/* G81 K0: okumadan once pin 3 (esleme yalniz sysfs okumasinda) */
 			oal_sdio_rx_transfer_lock(s);
 			sdio_claim_host(s->func);
 			ret = oal_sdio_do_isr(s);
@@ -450,6 +542,8 @@ static int kk_yokla(void *v)
 				goto bitti;
 			}
 			veri = kk_dr(s) != dr;
+			if (p3 >= 0)
+				kk_p3_ornek(p3, veri);
 			if (veri) {
 				son = jiffies;
 				atomic_inc(&kk_yk_veri);
@@ -715,6 +809,8 @@ static int __init kk_m3b_sysfs(void)
 		pr_warn("kk: m3b: hiz sysfs yok\n");
 	if (k && sysfs_create_file(k, &kk_tx_attr.attr))
 		pr_warn("kk: m3b: tx sysfs yok\n");
+	if (k && sysfs_create_file(k, &kk_aogpio_attr.attr))
+		pr_warn("kk: m3b: aogpio sysfs yok\n");
 #ifdef CONFIG_KK_HI1102_M3C
 	if (k && sysfs_create_file(k, &kk_m3c_durum_attr.attr))
 		pr_warn("kk: m3c: sysfs yok\n");

@@ -578,6 +578,52 @@ OAL_STATIC netdev_tx_t kk_m3c_xmit(struct sk_buff *skb, struct net_device *dev)
     return (netdev_tx_t)wal_bridge_vap_xmit(skb, dev);
 }
 #endif
+/*
+ * Kara Kutu G80: TX kuyruk secimi. M3b ops'unda ndo_select_queue YOKTU (4.9'da var: wal_netdev_select_queue): cekirdek
+ * kuyrugu baglanti basina hash ile 8 WLAN kuyrugundan birine atiyordu; WLAN_HI_QUEUE (0) -> kredili DATA_HI_QUEUE'ya dusen
+ * baglantinin butun verisi tekli aktarim + kuyruk degisimi tanimlayicisi + kredi bekleyisiyle ~300 KB/s'de gidiyordu
+ * (G79/G80 "takilan gonderim"). Calisma aninda anahtar /sys/module/hi1102_plat/parameters/kk_m3b_kuyruk:
+ *   0 = cekirdek hash'i (G55-G79 davranisi), 1 = hepsi WLAN_NORMAL_QUEUE (DATA_LO), 2 = 4.9 siniflandiricisi
+ *   (oal_netbuf_select_queue: TCP veri / TCP ACK / UDP TOS / DHCP). Yeni HCC ileti turu yok; yalniz host kuyrugu.
+ */
+static int kk_m3b_kuyruk;
+static int kk_kuyruk_yaz(const char *v, const struct kernel_param *kp)
+{
+    int n, r = kstrtoint(v, 0, &n);
+
+    if (r || n < 0 || n > 2)
+        return -EINVAL;
+    *(int *)kp->arg = n;
+    pr_info("kk: m3b: tx kuyruk secimi %d (%s)\n", n, n == 0 ? "cekirdek hash" : n == 1 ? "hepsi normal" : "4.9 siniflandirici");
+    return 0;
+}
+static const struct kernel_param_ops kk_kuyruk_ops = { .set = kk_kuyruk_yaz, .get = param_get_int };
+core_param_cb(kk_m3b_kuyruk, &kk_kuyruk_ops, &kk_m3b_kuyruk, 0644);
+static atomic_t kk_kuyruk_say[WLAN_NET_QUEUE_BUTT + 1];
+OAL_STATIC u16 kk_wal_select_queue(struct net_device *dev, struct sk_buff *skb, struct net_device *sb_dev)
+{
+    int kip = READ_ONCE(kk_m3b_kuyruk);
+    u16 q;
+
+    if (kip == 2)
+        q = oal_netbuf_select_queue(skb);
+    else if (kip == 1)
+        q = WLAN_NORMAL_QUEUE;
+    else
+        q = netdev_pick_tx(dev, skb, sb_dev);
+    atomic_inc(&kk_kuyruk_say[q < WLAN_NET_QUEUE_BUTT ? q : WLAN_NET_QUEUE_BUTT]);
+    return q;
+}
+/* /sys/kernel/kk_m3b/tx icin: secilen kuyruk sayaclari (cagiran platform/kk_m3b.c) */
+int kk_wal_kuyruk_yaz(char *b, int n);
+int kk_wal_kuyruk_yaz(char *b, int n)
+{
+    int i, k = scnprintf(b, n, " kuyruk_kip=%d secim=", READ_ONCE(kk_m3b_kuyruk));
+
+    for (i = 0; i <= WLAN_NET_QUEUE_BUTT; i++)
+        k += scnprintf(b + k, n - k, "%s%d", i ? "," : "", atomic_read(&kk_kuyruk_say[i]));
+    return k;
+}
 oal_net_device_ops_stru g_st_wal_net_dev_ops =
 {
     .ndo_get_stats          = wal_netdev_get_stats,
@@ -590,6 +636,7 @@ oal_net_device_ops_stru g_st_wal_net_dev_ops =
 #endif
     .ndo_change_mtu         = oal_net_device_change_mtu,
     .ndo_init               = oal_net_device_init,
+    .ndo_select_queue       = kk_wal_select_queue,	/* G80 */
 };
 #else
 oal_net_device_ops_stru g_st_wal_net_dev_ops =

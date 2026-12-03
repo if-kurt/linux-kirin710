@@ -76,6 +76,8 @@ module_param(hcc_flowctrl_detect_panic, uint, S_IRUGO|S_IWUSR);
 #endif
 oal_int32 hcc_send_rx_queue(struct hcc_handler *hcc, hcc_queue_type type);
 oal_uint32 hcc_queues_flow_ctrl_len(struct hcc_handler* hcc, hcc_chan_type dir);
+extern oal_uint32 kk_hcc_txq_giris[];	/* Kara Kutu G80 */
+extern oal_uint32 kk_hcc_descr_say[];
 OAL_STATIC  oal_void hcc_dev_flowctr_timer_del(struct hcc_handler *hcc);
 
 #ifdef _PRE_WLAN_FEATURE_OFFLOAD_FLOWCTL
@@ -463,6 +465,8 @@ oal_int32 hcc_tx(struct hcc_handler* hcc, oal_netbuf_stru* netbuf,
 
     queue_id = param->queue_id;
     pst_hcc_queue = &hcc->hcc_transer_info.hcc_queues[HCC_TX].queues[queue_id];
+    if (queue_id < HCC_QUEUE_COUNT)
+        kk_hcc_txq_giris[queue_id]++;	/* Kara Kutu G80: kuyruk basina giris sayaci (yalniz sayma) */
 
     if(OAL_WARN_ON((param->fc_flag & HCC_FC_WAIT) && oal_in_interrupt()))
     {
@@ -866,6 +870,26 @@ OAL_STATIC oal_int32 _queues_flow_ctrl_len_check(struct hcc_handler* hcc, hcc_ch
  * ya da kredi denetimli kuyrukta uc_hipriority_cnt <= hcc_credit_bottom_value (hcc_tx_queue_switch ile ayni kosullar;
  * _queues_flow_ctrl_len_check'in tersi). *kuyruk: butun TX kuyruklarindaki paket sayisi.
  */
+oal_uint32 kk_hcc_txq_giris[HCC_QUEUE_COUNT];	/* G80: hcc_tx kuyruk basina giris */
+oal_uint32 kk_hcc_descr_say[3];			/* G80: denetim tanimlayicisi: assem reset, kuyruk degisimi, diger */
+
+/* G80: "q=<uzunluk>/<giris>,..." + tanimlayici sayaclari (yalniz okuma) */
+oal_int32 kk_hcc_kuyruk_yaz(struct hcc_handler *hcc, char *b, oal_int32 n)
+{
+	oal_int32 i, k = 0;
+
+	if (!hcc)
+		return 0;
+	k += scnprintf(b + k, n - k, "q(uzunluk/giris)=");
+	for (i = 0; i < HCC_QUEUE_COUNT; i++)
+		k += scnprintf(b + k, n - k, "%s%u/%u", i ? "," : "",
+			       oal_netbuf_list_len(&hcc->hcc_transer_info.hcc_queues[HCC_TX].queues[i].data_queue),
+			       kk_hcc_txq_giris[i]);
+	k += scnprintf(b + k, n - k, " descr_assem_reset=%u descr_kuyruk_degis=%u descr_diger=%u",
+		       kk_hcc_descr_say[0], kk_hcc_descr_say[1], kk_hcc_descr_say[2]);
+	return k;
+}
+
 oal_int32 kk_hcc_tx_bekliyor(struct hcc_handler *hcc, oal_uint32 *kuyruk)
 {
 	oal_int32 i, bekle = 0;
@@ -956,6 +980,7 @@ OAL_STATIC oal_int32 hcc_send_single_descr(struct hcc_handler *hcc, oal_netbuf_s
 oal_int32 hcc_send_descr_control_data(struct hcc_handler *hcc, hcc_descr_type descr_type, oal_void* data, oal_uint32 ul_size)
 {
     oal_int32 ret = OAL_SUCC;
+    kk_hcc_descr_say[descr_type == HCC_DESCR_ASSEM_RESET ? 0 : descr_type == HCC_NETBUF_QUEUE_SWITCH ? 1 : 2]++;	/* Kara Kutu G80 */
     oal_netbuf_stru* netbuf = NULL;
     struct hcc_descr_header* dscr_hdr;
     netbuf = hcc_tx_assem_descr_get(hcc);

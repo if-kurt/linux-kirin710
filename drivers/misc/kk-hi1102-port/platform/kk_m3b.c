@@ -359,6 +359,7 @@ static int kk_yk_kip_yaz(const char *v, const struct kernel_param *kp)
 static const struct kernel_param_ops kk_yk_kip_ops = { .set = kk_yk_kip_yaz, .get = param_get_int };
 core_param_cb(kk_m3b_yoklama_kip, &kk_yk_kip_ops, &kk_m3b_yoklama_kip, 0644);
 
+int kk_wal_kuyruk_yaz(char *b, int n);	/* wal_linux_ioctl.c (G80 kuyruk secimi) */
 /*
  * G80 gonderim teshisi (yalniz okuma/sayma; yoklama turunda olculur): TX bekleme bolumu = kuyrukta veri var ve akis
  * denetimi/kredi yuzunden gonderilemiyor (kk_hcc_tx_bekliyor). Bolum sayisi, toplam/en uzun sure, bolum icinde secilen
@@ -660,9 +661,11 @@ static ssize_t tx_show(struct kobject *k, struct kobj_attribute *a, char *b)
 	struct hcc_handler *hcc = hcc_get_default_handler();
 	ktime_t bas = READ_ONCE(kk_txb_bas);
 
+	int n;
+
 	if (!hcc)
 		return sysfs_emit(b, "hcc=yok\n");
-	return sysfs_emit(b, "p2=%d bekle_bolum=%d bekle_ms_top=%lld bekle_ms_azami=%d bekle_uzun=%d bekle_simdi_ms=%lld kuyruk=%u kredi=%u flowctrl=%s flowctrl_on=%u flowctrl_off=%u flowctrl_reset=%u kredi_guncelleme=%u bekle_uyku_kisa=%d bekle_uyku_normal=%d bekle_uyku_bos=%d p2_okuma=%d\n",
+	n = sysfs_emit(b, "p2=%d bekle_bolum=%d bekle_ms_top=%lld bekle_ms_azami=%d bekle_uzun=%d bekle_simdi_ms=%lld kuyruk=%u kredi=%u flowctrl=%s flowctrl_on=%u flowctrl_off=%u flowctrl_reset=%u kredi_guncelleme=%u bekle_uyku_kisa=%d bekle_uyku_normal=%d bekle_uyku_bos=%d p2_okuma=%d\n",
 		READ_ONCE(kk_m3b_p2), atomic_read(&kk_txb_bolum), (long long)atomic64_read(&kk_txb_ms_top),
 		atomic_read(&kk_txb_ms_azami), atomic_read(&kk_txb_uzun), bas ? (long long)ktime_ms_delta(ktime_get(), bas) : 0LL,
 		READ_ONCE(kk_txb_kuyruk), hcc->hcc_transer_info.tx_flow_ctrl.uc_hipriority_cnt,
@@ -670,6 +673,13 @@ static ssize_t tx_show(struct kobject *k, struct kobj_attribute *a, char *b)
 		hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_on_count, hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_off_count,
 		hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_reset_count, hcc->hcc_transer_info.tx_flow_ctrl.flowctrl_hipri_update_count,
 		atomic_read(&kk_txb_uyku[0]), atomic_read(&kk_txb_uyku[1]), atomic_read(&kk_txb_uyku[2]), atomic_read(&kk_txb_p2));
+	n--;	/* satir sonunu kaldir, kuyruk ozetini ekle */
+	b[n++] = ' ';
+	n += kk_hcc_kuyruk_yaz(hcc, b + n, PAGE_SIZE - n - 2);
+	n += kk_wal_kuyruk_yaz(b + n, PAGE_SIZE - n - 2);
+	b[n++] = '\n';
+	b[n] = 0;
+	return n;
 }
 static struct kobj_attribute kk_tx_attr = __ATTR_RO(tx);
 #ifdef CONFIG_KK_HI1102_M3C

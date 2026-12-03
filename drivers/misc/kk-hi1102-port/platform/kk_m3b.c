@@ -231,6 +231,25 @@ static int kk_m3c_tx_ba_yaz(const char *v, const struct kernel_param *kp)
 }
 static const struct kernel_param_ops kk_m3c_tx_ba_ops = { .set = kk_m3c_tx_ba_yaz, .get = param_get_int };
 core_param_cb(kk_m3c_tx_ba, &kk_m3c_tx_ba_ops, &kk_m3c_tx_ba, 0644);
+
+/*
+ * G83: get_station (iw link / station dump). 1 = cipe WLAN_CFGID_QUERY_STATION_STATS (483) sorgusu (4.9 duzeni; salt okuma:
+ * dmac yalniz VAP sayaclarini ve TX hiz algoritmasinin o anki degerini okuyup yanit olayi gonderir); 0 = -EOPNOTSUPP (eski).
+ * sysfs: /sys/module/hi1102_plat/parameters/kk_m3c_sta_sorgu
+ */
+int kk_m3c_sta_sorgu = 1;
+static int kk_m3c_sta_sorgu_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 1)
+		return -EINVAL;
+	*(int *)kp->arg = n;
+	pr_info("kk: m3c: get_station sorgusu %s\n", n ? "ACIK (cfg 483)" : "kapali");
+	return 0;
+}
+static const struct kernel_param_ops kk_m3c_sta_sorgu_ops = { .set = kk_m3c_sta_sorgu_yaz, .get = param_get_int };
+core_param_cb(kk_m3c_sta_sorgu, &kk_m3c_sta_sorgu_ops, &kk_m3c_sta_sorgu, 0644);
 #endif
 #include "kk_m3b_tx_liste.h"
 #ifdef CONFIG_KK_HI1102_M3C

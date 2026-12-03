@@ -185,6 +185,12 @@ static const char *kk_m3c_cfg(unsigned int id, const unsigned char *b, unsigned 
 		*sinif = "cfg 2004 INIT_SECURITY_PORT"; *gizli = 1;
 		if (ul != 8) return "INIT_SECURITY_PORT boy";
 		return kk_m3c_bssid_mi(b) ? NULL : "INIT_SECURITY_PORT adres onayli BSSID degil";
+	case 483:	/* G83 QUERY_STATION_STATS: dmac_query_request_event {query_event, sta_addr[6]} = 7 B; salt okuma sorgusu
+			   (dmac yalniz sayac + TX hiz okur, yanit DMAC_TO_HMAC_SYN_CFG 483). Yalniz STATION_INFO (1) + onayli BSSID. */
+		*sinif = "cfg 483 QUERY_STATION_STATS"; *gizli = 1;
+		if (ul != 7) return "QUERY_STATION_STATS boy 7 degil";
+		if (b[0] != 1) return "QUERY_STATION_STATS olay STATION_INFO (1) degil";
+		return kk_m3c_bssid_mi(b + 1) ? NULL : "QUERY_STATION_STATS adres onayli BSSID degil";
 	case 352: *sinif = "cfg 352 SET_PROTECTION"; return ul == 28 ? NULL : "SET_PROTECTION boy";
 	case 119: *sinif = "cfg 119 STA_VAP_INFO_SYN"; return ul == 4 ? NULL : "STA_VAP_INFO_SYN boy";
 	case 524: *sinif = "cfg 524 NSS"; return ul == 4 ? NULL : "NSS boy";

@@ -10974,6 +10974,23 @@ oal_uint32  hmac_event_config_syn(frw_event_mem_stru *pst_event_mem)
         return OAL_ERR_CODE_PTR_NULL;
     }
 
+#ifdef CONFIG_KK_HI1102_M3C
+    /* Kara Kutu G83: 483 (get_station yaniti) cipin bildirdigi us_len olayin gercek yukune sigmali (4.9 denetlemez):
+       yuk = us_length - FRW_EVENT_HDR_LEN (RX donusumunde netbuf boyu), ileti = {syn_id 2, us_len 2, govde}. Tasarsa atilir;
+       bekleyen get_station zaman asimina duser (onbellek / -ETIMEDOUT), DUR yok. */
+    if (WLAN_CFGID_QUERY_STATION_STATS == pst_dmac2hmac_msg->en_syn_id)
+    {
+        oal_uint32 ul_yuk = (pst_event_hdr->us_length > FRW_EVENT_HDR_LEN) ? (oal_uint32)(pst_event_hdr->us_length - FRW_EVENT_HDR_LEN) : 0;
+
+        if (ul_yuk < 4 || (oal_uint32)pst_dmac2hmac_msg->us_len + 4 > ul_yuk || pst_dmac2hmac_msg->us_len > 255)
+        {
+            kk_m3c_say(KK_M3C_S_STA_KISA);
+            pr_info_ratelimited("kk: m3c: get_station yaniti olaya sigmiyor (us_len %u, yuk %u) -> atildi\n",
+                                pst_dmac2hmac_msg->us_len, ul_yuk);
+            return OAL_SUCC;
+        }
+    }
+#endif
     /* ????cfg id?????????????? */
     for (us_cfgid = 0; WLAN_CFGID_BUTT != g_ast_hmac_config_syn[us_cfgid].en_cfgid; us_cfgid++)
     {

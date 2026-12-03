@@ -61,6 +61,9 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_RED_ICMP] = "red_icmp", [KK_M3C_S_RED_HEDEF] = "red_hedef", [KK_M3C_S_RED_KAYNAK] = "red_kaynak",
 	[KK_M3C_S_CONNECT_BAGLIYKEN] = "connect_bagliyken", [KK_M3C_S_BAYAT_VERI] = "bayat_veri",
 	[KK_M3C_S_CONNECT_YUTULDU] = "connect_yutuldu",
+	[KK_M3C_S_STA_SORGU] = "sta_sorgu", [KK_M3C_S_STA_YANIT] = "sta_yanit", [KK_M3C_S_STA_ONBELLEK] = "sta_onbellek",
+	[KK_M3C_S_STA_ZAMAN] = "sta_zaman_asimi", [KK_M3C_S_STA_KISA] = "sta_kisa", [KK_M3C_S_STA_RED] = "sta_red",
+	[KK_M3C_S_STA_HATA] = "sta_hata",
 };
 
 void kk_m3c_say(int i)
@@ -220,6 +223,20 @@ int kk_m3c_adres_denetle(const unsigned char *a1, const unsigned char *a2, const
 		r = -2;
 	else if (a3 && !ether_addr_equal(a3, kk_bssid))
 		r = -3;
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	return r;
+}
+
+/* G83: onayli BSSID'nin kopyasi (dump_station icin); yoksa 0. Adres basilmaz. */
+int kk_m3c_bssid_al(unsigned char *a)
+{
+	unsigned long f;
+	int r;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	r = kk_bssid_var;
+	if (r)
+		ether_addr_copy(a, kk_bssid);
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
 	return r;
 }

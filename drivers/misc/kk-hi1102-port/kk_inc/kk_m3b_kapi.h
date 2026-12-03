@@ -34,12 +34,18 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
        KK_M3C_S_CONNECT_BAGLIYKEN, KK_M3C_S_BAYAT_VERI,
        /* G77 W5b: baglanirken gelen ikinci connect yutuldu (hata yok; cfg80211 ssid_len korunur) */
        KK_M3C_S_CONNECT_YUTULDU,
+       /* G83 get_station (cfg 483 sorgusu): gonderilen, gecerli yanit, onbellekten, zaman asimi, kisa/gecersiz yanit,
+          reddedilen (onayli BSSID degil / ilk sorgudan once hiz siniri), gonderim hatasi */
+       KK_M3C_S_STA_SORGU, KK_M3C_S_STA_YANIT, KK_M3C_S_STA_ONBELLEK, KK_M3C_S_STA_ZAMAN, KK_M3C_S_STA_KISA,
+       KK_M3C_S_STA_RED, KK_M3C_S_STA_HATA,
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
 int kk_m3c_sayac_yaz(char *b, int boy);
 void kk_m3c_kendi_mac(struct net_device *dev, const unsigned char *mac);
 int kk_m3c_adres_denetle(const unsigned char *a1, const unsigned char *a2, const unsigned char *a3);
 int kk_m3c_bssid_mi(const unsigned char *a);
+int kk_m3c_bssid_al(unsigned char *a);	/* G83: onayli BSSID'yi kopyalar; yoksa 0 */
+extern int kk_m3c_sta_sorgu;		/* G83: kk_m3b.c, get_station (cfg 483) 0/1 */
 /* G77 gecis kapisi (kk_m3c_gecis.h): KK_GECIS_KABUL (onay = bssid) / _BAGLIYKEN (-EALREADY) / _YUT (0, hicbir sey yapma) */
 #ifndef KK_GECIS_KABUL	/* kk_m3c_gecis.h ile ayni */
 #define KK_GECIS_KABUL		0

@@ -93,6 +93,23 @@ oal_uint32  hmac_proc_query_response_event(mac_vap_stru *pst_mac_vap, oal_uint8 
     }
 
     pst_query_station_reponse_event = (dmac_query_station_info_response_event *)(puc_param);
+#ifdef CONFIG_KK_HI1102_M3C
+    /* Kara Kutu G83: savunmaci ayristirma. Duzen 4.9 (dogal hizalama; cip ile ayni basliklar): signal 4, st_txrate 38,
+       st_station_info_extend 48, boy 60. Hiz/sinyal icin en az 48 B; extend yalniz tam boyda okunur. Kisa / yanlis olay /
+       STA degil -> guncellenmez, bekleyen uyandirilmaz (get_station 500 ms'de onbellege ya da -ETIMEDOUT'a duser). */
+    BUILD_BUG_ON(offsetof(dmac_query_station_info_response_event, ul_signal) != 4);
+    BUILD_BUG_ON(offsetof(dmac_query_station_info_response_event, st_txrate) != 38);
+    BUILD_BUG_ON(offsetof(dmac_query_station_info_response_event, st_station_info_extend) != 48);
+    BUILD_BUG_ON(OAL_SIZEOF(dmac_query_station_info_response_event) != 60);
+    if (OAL_PTR_NULL == puc_param || uc_len < offsetof(dmac_query_station_info_response_event, st_station_info_extend) ||
+        OAL_QUERY_STATION_INFO_EVENT != pst_query_station_reponse_event->query_event || !IS_LEGACY_STA(pst_mac_vap))
+    {
+        kk_m3c_say(KK_M3C_S_STA_KISA);
+        pr_info_ratelimited("kk: m3c: get_station yaniti gecersiz (boy %u) -> yok sayildi\n", uc_len);
+        return OAL_SUCC;
+    }
+    kk_m3c_say(KK_M3C_S_STA_YANIT);
+#endif
     if(OAL_QUERY_STATION_INFO_EVENT == pst_query_station_reponse_event->query_event)
     {
         pst_hmac_vap->station_info.signal     =  (oal_int8)pst_query_station_reponse_event->ul_signal;
@@ -181,10 +198,15 @@ oal_uint32  hmac_proc_query_response_event(mac_vap_stru *pst_mac_vap, oal_uint8 
         pst_hmac_vap->center_freq  = oal_ieee80211_channel_to_frequency(pst_mac_vap->st_channel.uc_chan_number,(enum ieee80211_band)pst_mac_vap->st_channel.en_band);
 #endif
         pst_hmac_vap->s_free_power = pst_query_station_reponse_event->s_free_power;
+#ifdef CONFIG_KK_HI1102_M3C
+        if (uc_len >= OAL_SIZEOF(dmac_query_station_info_response_event))
+#endif
+        {
         pst_hmac_vap->st_station_info_extend.uc_distance = pst_query_station_reponse_event->st_station_info_extend.uc_distance;
         pst_hmac_vap->st_station_info_extend.uc_cca_intr = pst_query_station_reponse_event->st_station_info_extend.uc_cca_intr;
         pst_hmac_vap->st_station_info_extend.ul_bcn_cnt = pst_query_station_reponse_event->st_station_info_extend.ul_bcn_cnt;
         pst_hmac_vap->st_station_info_extend.ul_bcn_tout_cnt = pst_query_station_reponse_event->st_station_info_extend.ul_bcn_tout_cnt;
+        }
     }
 
    /* ????wal_sdt_recv_reg_cmd?????????? */

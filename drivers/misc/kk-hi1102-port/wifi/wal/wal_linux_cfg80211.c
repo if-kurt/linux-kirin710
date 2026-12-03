@@ -6677,6 +6677,119 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_set_default_key(oal_wiphy_stru *w, oal_net_
     OAL_IO_PRINT("kk: m3c: varsayilan anahtar: indeks %u, tek %d, cok %d -> %d\n", idx, uni, multi, r);
     return r;
 }
+
+/*
+ * Kara Kutu G83: get_station / dump_station (iw link, station dump). 4.9 duzeni: cipe WLAN_CFGID_QUERY_STATION_STATS (483)
+ * sorgusu (salt okuma), yanit hmac_proc_query_response_event'te hmac_vap->station_info'ya. 4.9'dan farklar:
+ *  - yalniz onayli BSSID sorulur (TX listesi de bunu ister);
+ *  - cipe en cok 1 sorgu / sn; arada son gecerli yanit (onbellek) doner; es zamanli cagrilar kk_sta_kilit'te birlesir;
+ *  - yanit 500 ms'de gelmezse onbellek ya da -ETIMEDOUT (4.9: 5 sn bekleme); 3 ardisik zaman asimindan sonra 30 sn sorgu yok;
+ *  - m3b DUR'dayken -EIO; kk_m3c_sta_sorgu=0 iken -EOPNOTSUPP (eski davranis).
+ * Hicbir yol DUR uretmez (sorgu TX listesinde; yanit eksikse yalniz sayac). Adres basilmaz.
+ */
+static DEFINE_MUTEX(kk_sta_kilit);
+static unsigned long kk_sta_son_j;		/* son cip sorgusu (jiffies) */
+static unsigned long kk_sta_ara_j;		/* geri cekilme sonu (jiffies) */
+static oal_bool_enum_uint8 kk_sta_sorgu_var, kk_sta_ara_var, kk_sta_gecerli;
+static int kk_sta_ardisik;
+static oal_uint8 kk_sta_bssid[WLAN_MAC_ADDR_LEN];
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_get_station(oal_wiphy_stru *w, oal_net_device_stru *d, const oal_uint8 *mac,
+                                                 oal_station_info_stru *si)
+{
+    mac_vap_stru *mv;
+    hmac_vap_stru *hv;
+    dmac_query_request_event req;
+    wal_msg_write_stru msg;
+    long kalan;
+    oal_int32 r;
+
+    if (kk_m3b_durdu())
+        return -EIO;
+    if (!READ_ONCE(kk_m3c_sta_sorgu))
+        return -EOPNOTSUPP;
+    if (OAL_PTR_NULL == w || OAL_PTR_NULL == d || OAL_PTR_NULL == mac || OAL_PTR_NULL == si)
+        return -EINVAL;
+    if (!kk_m3c_bssid_mi(mac)) {
+        kk_m3c_say(KK_M3C_S_STA_RED);
+        return -ENOENT;
+    }
+    mv = OAL_NET_DEV_PRIV(d);
+    hv = mv ? (hmac_vap_stru *)mac_res_get_hmac_vap(mv->uc_vap_id) : OAL_PTR_NULL;
+    if (OAL_PTR_NULL == hv)
+        return -EINVAL;
+
+    mutex_lock(&kk_sta_kilit);
+    if (!ether_addr_equal(kk_sta_bssid, mac)) {	/* yeni AP: onbellek ve geri cekilme sifir */
+        ether_addr_copy(kk_sta_bssid, mac);
+        kk_sta_gecerli = OAL_FALSE;
+        kk_sta_ara_var = OAL_FALSE;
+        kk_sta_ardisik = 0;
+    }
+    if ((kk_sta_sorgu_var && time_before(jiffies, kk_sta_son_j + HZ)) ||
+        (kk_sta_ara_var && time_before(jiffies, kk_sta_ara_j))) {
+        if (kk_sta_gecerli) {
+            wal_cfg80211_fill_station_info(si, &hv->station_info);
+            kk_m3c_say(KK_M3C_S_STA_ONBELLEK);
+            r = 0;
+        } else {
+            kk_m3c_say(KK_M3C_S_STA_RED);
+            r = -EAGAIN;
+        }
+        goto son;
+    }
+    kk_sta_son_j = jiffies;
+    kk_sta_sorgu_var = OAL_TRUE;
+    kk_sta_ara_var = OAL_FALSE;
+
+    OAL_MEMZERO(&req, OAL_SIZEOF(req));
+    req.query_event = OAL_QUERY_STATION_INFO_EVENT;
+    ether_addr_copy(req.auc_query_sta_addr, mac);
+    msg.en_wid = WLAN_CFGID_QUERY_STATION_STATS;
+    msg.us_len = OAL_SIZEOF(req);
+    oal_memcopy(msg.auc_value, &req, OAL_SIZEOF(req));
+    WRITE_ONCE(hv->station_info_query_completed_flag, OAL_FALSE);
+    if (OAL_SUCC != wal_send_cfg_event(d, WAL_MSG_TYPE_WRITE, WAL_MSG_WRITE_MSG_HDR_LENGTH + OAL_SIZEOF(req),
+                                       (oal_uint8 *)&msg, OAL_FALSE, OAL_PTR_NULL)) {
+        kk_m3c_say(KK_M3C_S_STA_HATA);
+        r = kk_sta_gecerli ? 0 : -EIO;
+        if (!r)
+            wal_cfg80211_fill_station_info(si, &hv->station_info);
+        goto son;
+    }
+    kk_m3c_say(KK_M3C_S_STA_SORGU);
+    kalan = wait_event_timeout(hv->query_wait_q, OAL_TRUE == READ_ONCE(hv->station_info_query_completed_flag),
+                               msecs_to_jiffies(500));
+    if (!kalan) {
+        kk_m3c_say(KK_M3C_S_STA_ZAMAN);
+        if (++kk_sta_ardisik >= 3) {
+            kk_sta_ara_j = jiffies + 30 * HZ;
+            kk_sta_ara_var = OAL_TRUE;
+            kk_sta_ardisik = 0;
+            pr_info_ratelimited("kk: m3c: get_station: 3 ardisik zaman asimi -> 30 sn sorgu yok\n");
+        }
+        r = kk_sta_gecerli ? 0 : -ETIMEDOUT;
+        if (!r)
+            wal_cfg80211_fill_station_info(si, &hv->station_info);
+        goto son;
+    }
+    kk_sta_ardisik = 0;
+    kk_sta_gecerli = OAL_TRUE;
+    wal_cfg80211_fill_station_info(si, &hv->station_info);
+    r = 0;
+son:
+    mutex_unlock(&kk_sta_kilit);
+    return r;
+}
+
+/* G83: STA'da tek es (onayli AP); 4.9'daki "her zaman 0" cfg80211'de sonu gelmeyen dokum olurdu */
+OAL_STATIC oal_int32 kk_wal_cfg80211_dump_station(oal_wiphy_stru *w, oal_net_device_stru *d, oal_int32 idx, oal_uint8 *mac,
+                                                  oal_station_info_stru *si)
+{
+    if (idx != 0 || OAL_PTR_NULL == mac || !kk_m3c_bssid_al(mac))
+        return -ENOENT;
+    return kk_wal_cfg80211_get_station(w, d, mac, si);
+}
 #endif
 OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
 {
@@ -6688,6 +6801,8 @@ OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
     .add_key                  = kk_wal_cfg80211_add_key,
     .del_key                  = kk_wal_cfg80211_del_key,
     .set_default_key          = kk_wal_cfg80211_set_default_key,
+    .get_station              = kk_wal_cfg80211_get_station,	/* G83 */
+    .dump_station             = kk_wal_cfg80211_dump_station,	/* G83 */
 #endif
 };
 #elif (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)

@@ -9,3 +9,29 @@
 &gpu {
 	dma-coherent;
 };
+
+/*
+ * Kara Kutu G81 Wi-Fi-4: Hi1102 wake/veri pini icin AO GPIO bankasi (stok 4.9 gpio@fff0f000 = gpio26, PL061, SPI 110,
+ * saat pclk_ao_gpio4 = SCTRL 0x160 b21 bootloader'dan acik; burada sahte apb_pclk). Probe GPIOIE <- 0 yazar (G81 K0:
+ * GPIOIE zaten 0x00). Yalniz pin 3 istenir (sdio-kapi karakutu,wifi-wake-gpios; giris + yukselen kenar, kk_m3b_kesme=1).
+ * gpio-ranges yok (pinctrl yazmasi yok).
+ */
+/ {
+	soc {
+		ao_gpio4: gpio@fff0f000 {
+			compatible = "arm,pl061", "arm,primecell";
+			reg = <0x0 0xfff0f000 0x0 0x1000>;
+			interrupts = <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			clocks = <&apb_pclk>;
+			clock-names = "apb_pclk";
+		};
+	};
+};
+
+&{/soc/sdio-kapi} {
+	karakutu,wifi-wake-gpios = <&ao_gpio4 3 0>;
+};

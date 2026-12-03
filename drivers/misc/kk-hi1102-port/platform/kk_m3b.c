@@ -25,6 +25,9 @@
 #include <linux/mmc/sdio_func.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/card.h>
+#include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
+#include <linux/of.h>
 #include "oal_sdio.h"
 #include "oal_sdio_comm.h"
 #include "oal_sdio_host_if.h"
@@ -350,10 +353,11 @@ static int kk_yk_kip_yaz(const char *v, const struct kernel_param *kp)
 {
 	int n, r = kstrtoint(v, 0, &n);
 
-	if (r || n < 0 || n > 1)
+	if (r || n < 0 || n > 2)
 		return -EINVAL;
 	*(int *)kp->arg = n;
-	pr_info("kk: m3b: yoklama kipi %d (%s)\n", n, n ? "uyarlanir: veri varken uyumadan, dilim 5 ms / 16 okuma" : "eski: her okumada 10 ms");
+	pr_info("kk: m3b: yoklama kipi %d (%s)\n", n, n == 2 ? "kesme: veri yokken wake pini kesmesi, yedek 100 ms" :
+		n ? "uyarlanir: veri varken uyumadan, dilim 5 ms / 16 okuma" : "eski: her okumada 10 ms");
 	return 0;
 }
 static const struct kernel_param_ops kk_yk_kip_ops = { .set = kk_yk_kip_yaz, .get = param_get_int };
@@ -451,6 +455,129 @@ static ssize_t aogpio_show(struct kobject *k, struct kobj_attribute *a, char *b)
 	return n;
 }
 static struct kobj_attribute kk_aogpio_attr = __ATTR_RO(aogpio);
+
+/*
+ * G81 kesme (onay: GPIOLIB + PL061, yalniz AO bankasi; yalniz pin 3 giris + yukselen kenar). DT: sdio-kapi dugumunde
+ * karakutu,wifi-wake-gpios = <&ao_gpio4 3 0>. hi1102_plat.kk_m3b_kesme: 0 = kayit yok (varsayilan), 1 = pin istenir,
+ * kesme kaydedilir (yoklama kip 1'de GOLGE: yalniz sayilir; kip 2'de yoklama is parcacigini uyandirir).
+ * Firtina: ISR 1 sn'de KK_KES_ISR_AZAMI'yi ya da yoklama 1 sn'de veri getirmeyen KK_YK_KES_BOS_AZAMI uyanmayi asarsa
+ * kesme kapatilir (disable_irq_nosync), firtina=1, yoklama kip 1 gibi davranir; kayit kmsg'ye.
+ */
+#define KK_KES_ISR_AZAMI	5000
+static int kk_m3b_kesme;
+static DEFINE_MUTEX(kk_kes_kilit);
+static struct gpio_desc *kk_kes_gd;
+static int kk_kes_irq = -1;
+static int kk_kes_firtina;		/* 1 = koruma kapatti */
+static DECLARE_WAIT_QUEUE_HEAD(kk_kes_wq);
+static atomic_t kk_kes_bekleyen = ATOMIC_INIT(0), kk_kes_say = ATOMIC_INIT(0), kk_kes_uyanma = ATOMIC_INIT(0);
+static atomic_t kk_kes_zaman_asimi = ATOMIC_INIT(0), kk_kes_bos = ATOMIC_INIT(0), kk_kes_veri = ATOMIC_INIT(0);
+static unsigned long kk_kes_isr_j;
+static unsigned int kk_kes_isr_n;
+
+static void kk_kes_firtina_kapat(const char *neden)
+{
+	if (xchg(&kk_kes_firtina, 1))
+		return;
+	if (kk_kes_irq >= 0)
+		disable_irq_nosync(kk_kes_irq);
+	pr_warn("kk: m3b: kesme FIRTINA (%s): kesme kapatildi, yoklama kip 1 gibi; kesme %d bos %d\n", neden,
+		atomic_read(&kk_kes_say), atomic_read(&kk_kes_bos));
+}
+
+static irqreturn_t kk_kes_isr(int irq, void *d)
+{
+	atomic_inc(&kk_kes_say);
+	if (time_after(jiffies, kk_kes_isr_j + HZ)) {
+		kk_kes_isr_j = jiffies;
+		kk_kes_isr_n = 0;
+	}
+	if (++kk_kes_isr_n > KK_KES_ISR_AZAMI) {
+		kk_kes_firtina_kapat("ISR hizi");
+		return IRQ_HANDLED;
+	}
+	atomic_set(&kk_kes_bekleyen, 1);
+	wake_up(&kk_kes_wq);
+	return IRQ_HANDLED;
+}
+
+static int kk_kes_hazir(void)
+{
+	return READ_ONCE(kk_kes_irq) >= 0 && !READ_ONCE(kk_kes_firtina);
+}
+
+static int kk_kesme_ayarla(int ac)
+{
+	struct device_node *np;
+	int r = 0;
+
+	mutex_lock(&kk_kes_kilit);
+	if (ac && kk_kes_irq < 0) {
+		np = of_find_node_by_path("/soc/sdio-kapi");
+		if (!np) {
+			r = -ENODEV;
+			goto son;
+		}
+		kk_kes_gd = fwnode_gpiod_get_index(of_fwnode_handle(np), "karakutu,wifi-wake", 0, GPIOD_IN, "kk-wifi-wake");
+		of_node_put(np);
+		if (IS_ERR(kk_kes_gd)) {
+			r = PTR_ERR(kk_kes_gd);
+			kk_kes_gd = NULL;
+			goto son;
+		}
+		r = gpiod_to_irq(kk_kes_gd);
+		if (r < 0)
+			goto birak;
+		kk_kes_firtina = 0;
+		atomic_set(&kk_kes_bekleyen, 0);
+		r = request_irq(r, kk_kes_isr, IRQF_TRIGGER_RISING, "kk-wifi-wake", NULL);
+		if (r)
+			goto birak;
+		kk_kes_irq = gpiod_to_irq(kk_kes_gd);
+		pr_info("kk: m3b: kesme kayitli: AO PL061 pin 3, irq %d, yukselen kenar (yoklama kipi %d)\n", kk_kes_irq,
+			READ_ONCE(kk_m3b_yoklama_kip));
+	} else if (!ac && kk_kes_irq >= 0) {
+		free_irq(kk_kes_irq, NULL);
+		kk_kes_irq = -1;
+		wake_up(&kk_kes_wq);
+		gpiod_put(kk_kes_gd);
+		kk_kes_gd = NULL;
+		pr_info("kk: m3b: kesme birakildi (kesme %d)\n", atomic_read(&kk_kes_say));
+	}
+	goto son;
+birak:
+	gpiod_put(kk_kes_gd);
+	kk_kes_gd = NULL;
+son:
+	mutex_unlock(&kk_kes_kilit);
+	if (r)
+		pr_warn("kk: m3b: kesme %s basarisiz (%d)\n", ac ? "kaydi" : "birakma", r);
+	return r;
+}
+
+static int kk_kes_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 1)
+		return -EINVAL;
+	r = kk_kesme_ayarla(n);
+	if (r)
+		return r;
+	*(int *)kp->arg = n;
+	return 0;
+}
+static const struct kernel_param_ops kk_kes_ops = { .set = kk_kes_yaz, .get = param_get_int };
+core_param_cb(kk_m3b_kesme, &kk_kes_ops, &kk_m3b_kesme, 0644);
+
+static ssize_t kesme_show(struct kobject *k, struct kobj_attribute *a, char *b)
+{
+	return sysfs_emit(b, "kesme=%d irq=%d firtina=%d yoklama_kip=%d say=%d uyanma_kesme=%d uyanma_zaman_asimi=%d kesme_veri=%d kesme_bos=%d\n",
+			  READ_ONCE(kk_m3b_kesme), READ_ONCE(kk_kes_irq), READ_ONCE(kk_kes_firtina), READ_ONCE(kk_m3b_yoklama_kip),
+			  atomic_read(&kk_kes_say), atomic_read(&kk_kes_uyanma), atomic_read(&kk_kes_zaman_asimi),
+			  atomic_read(&kk_kes_veri), atomic_read(&kk_kes_bos));
+}
+static struct kobj_attribute kk_kesme_attr = __ATTR_RO(kesme);
 /*
  * G80 gonderim teshisi (yalniz okuma/sayma; yoklama turunda olculur): TX bekleme bolumu = kuyrukta veri var ve akis
  * denetimi/kredi yuzunden gonderilemiyor (kk_hcc_tx_bekliyor). Bolum sayisi, toplam/en uzun sure, bolum icinde secilen
@@ -514,7 +641,9 @@ static int kk_yokla(void *v)
 	struct oal_sdio *s = oal_get_sdio_default_handler();
 	struct hcc_handler *hcc = hcc_get_default_handler();
 	unsigned long son = jiffies, bekle_ms;
-	int ret, karar, adim, bekle = 0, son_tp = atomic_read(&kk_hiz_tx_paket), tp, p3;
+	int ret, karar, adim, bekle = 0, son_tp = atomic_read(&kk_hiz_tx_paket), tp, p3, kes_uyandi = 0;
+	unsigned long kes_pencere_j = jiffies;
+	unsigned int kes_bos_pencere = 0;
 	u32 dr;
 	ktime_t dilim;
 	struct kk_hiz_ozet oz = { .j = jiffies };
@@ -544,6 +673,20 @@ static int kk_yokla(void *v)
 			veri = kk_dr(s) != dr;
 			if (p3 >= 0)
 				kk_p3_ornek(p3, veri);
+			if (kes_uyandi) {	/* G81: kesmeyle uyanmanin ilk okumasi veri getirdi mi */
+				kes_uyandi = 0;
+				if (veri) {
+					atomic_inc(&kk_kes_veri);
+				} else {
+					atomic_inc(&kk_kes_bos);
+					if (time_after(jiffies, kes_pencere_j + HZ)) {
+						kes_pencere_j = jiffies;
+						kes_bos_pencere = 0;
+					}
+					if (kk_yk_firtina(++kes_bos_pencere))
+						kk_kes_firtina_kapat("veri getirmeyen kesme");
+				}
+			}
 			if (veri) {
 				son = jiffies;
 				atomic_inc(&kk_yk_veri);
@@ -574,10 +717,21 @@ static int kk_yokla(void *v)
 		atomic_inc(&kk_yk_uyku[karar - KK_YK_UYU_KISA]);
 		if (bekle)
 			atomic_inc(&kk_txb_uyku[karar - KK_YK_UYU_KISA]);	/* G80: TX beklerken secilen uyku */
-		if (karar == KK_YK_UYU_KISA)
+		if (kk_yk_bekleme(READ_ONCE(kk_m3b_yoklama_kip), kk_kes_hazir(), karar) == KK_YK_BEKLE_KESME) {
+			/* G81 kip 2: wake pini kesmesini bekle; yedek yoklama 100 ms */
+			long kalan = wait_event_timeout(kk_kes_wq, atomic_xchg(&kk_kes_bekleyen, 0) || kthread_should_stop() ||
+							!kk_kes_hazir(), msecs_to_jiffies(KK_YK_BOS_MS));
+			if (kalan > 0 && kk_kes_hazir()) {
+				atomic_inc(&kk_kes_uyanma);
+				kes_uyandi = 1;
+			} else {
+				atomic_inc(&kk_kes_zaman_asimi);
+			}
+		} else if (karar == KK_YK_UYU_KISA) {
 			usleep_range(KK_YK_KISA_US, 2 * KK_YK_KISA_US);
-		else
+		} else {
 			msleep(karar == KK_YK_UYU_BOS ? KK_M3B_BOS_MS : KK_M3B_YOKLAMA_MS);
+		}
 	}
 bitti:
 	pr_info("kk: m3b: yoklama bitti (tur %d, hata %d)\n", atomic_read(&kk_m3b_isr_tur), atomic_read(&kk_m3b_isr_hata));
@@ -811,6 +965,8 @@ static int __init kk_m3b_sysfs(void)
 		pr_warn("kk: m3b: tx sysfs yok\n");
 	if (k && sysfs_create_file(k, &kk_aogpio_attr.attr))
 		pr_warn("kk: m3b: aogpio sysfs yok\n");
+	if (k && sysfs_create_file(k, &kk_kesme_attr.attr))
+		pr_warn("kk: m3b: kesme sysfs yok\n");
 #ifdef CONFIG_KK_HI1102_M3C
 	if (k && sysfs_create_file(k, &kk_m3c_durum_attr.attr))
 		pr_warn("kk: m3c: sysfs yok\n");

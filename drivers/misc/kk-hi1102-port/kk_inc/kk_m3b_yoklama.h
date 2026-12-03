@@ -22,7 +22,7 @@ enum { KK_YK_DEVAM, KK_YK_UYU_KISA, KK_YK_UYU_NORMAL, KK_YK_UYU_BOS };
  * son veriden beri gecen ms */
 static inline int kk_yk_karar(int kip, int veri, int adim, unsigned long gecen_us, unsigned long verisiz_ms)
 {
-	if (kip == 1 && veri) {
+	if (kip >= 1 && veri) {	/* G81: kip 2 (kesme) veri varken kip 1 gibi surer */
 		if (adim < KK_YK_ARDISIK && gecen_us < KK_YK_DILIM_US)
 			return KK_YK_DEVAM;
 		return KK_YK_UYU_KISA;
@@ -37,6 +37,24 @@ static inline int kk_yk_karar(int kip, int veri, int adim, unsigned long gecen_u
  * KK_YK_P2_AZAMI_MS'yi asarsa P2 o bolumde birakir (cihaz kredi vermiyorsa yoklama ~500/sn'de takilmasin). Yalniz kip 1.
  */
 #define KK_YK_P2_AZAMI_MS	2000
+/*
+ * G81 kip 2 (kesme): veri yokken uyku yerine Hi1102 wake pini (AO PL061 pin 3, yukselen kenar) kesmesini bekler; yedek
+ * yoklama KK_YK_BOS_MS (100 ms). Kesme kayitli degilse ya da firtina korumasi kapattiysa kip 1 gibi uyur.
+ * Firtina: veri getirmeyen kesme uyanmasi 1 sn'de KK_YK_KES_BOS_AZAMI'yi asarsa kesme kapatilir, kip 1'e dusulur.
+ */
+#define KK_YK_KES_BOS_AZAMI	200
+enum { KK_YK_BEKLE_UYKU, KK_YK_BEKLE_KESME };
+static inline int kk_yk_bekleme(int kip, int kesme_hazir, int karar)
+{
+	if (kip == 2 && kesme_hazir && (karar == KK_YK_UYU_NORMAL || karar == KK_YK_UYU_BOS))
+		return KK_YK_BEKLE_KESME;
+	return KK_YK_BEKLE_UYKU;
+}
+/* 1 sn pencerede veri getirmeyen kesme uyanmasi sayisi esigi asti mi */
+static inline int kk_yk_firtina(unsigned int bos_kesme_pencere)
+{
+	return bos_kesme_pencere > KK_YK_KES_BOS_AZAMI;
+}
 /*
  * G80 P2 kip 2 ("TX etkin"): son yoklama turundan beri cihaza paket gonderildiyse (gonderim akiyor) normal/bos uyku yerine
  * kisa uyku (KK_YK_KISA_US): gelen TCP ACK'leri ~16 ms yerine ~1-2 ms icinde okunur. Gonderim yokken davranis ayni.

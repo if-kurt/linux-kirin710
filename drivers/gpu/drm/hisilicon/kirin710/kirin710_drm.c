@@ -63,7 +63,7 @@
 
 #include "kirin710-e23-karar.h"
 
-static bool iz = true;
+static bool iz;	/* G89: günlük imajda kapalı (seri konsolu yavaşlatır); test: kirin710_drm.iz=1 */
 module_param(iz, bool, 0644);
 MODULE_PARM_DESC(iz, "log every hardware write (kk: iz)");
 static bool birebir49;
@@ -580,6 +580,14 @@ static ssize_t dpms_store(struct device *dev, struct device_attribute *a, const 
 	r = sysfs_streq(buf, "0") ? k7d_askiya(k) : k7d_uyandir(k);
 	dev_info(dev, "kk: drm: DPMS %s: %d (yazma %u, red %u)\n", sysfs_streq(buf, "0") ? "KAPAT" : "AC", r, k->n_iz,
 		 k->n_red);
+	if (r && sysfs_streq(buf, "0")) {
+		/* G89: DPMS kapat başarısız -> yalnız arka ışığı kapatmayı dene (A0'ın eski işi); hata yine döner */
+		int b;
+
+		k->bl->props.brightness = 0;
+		b = backlight_update_status(k->bl);
+		dev_warn(dev, "kk: drm: DPMS KAPAT basarisiz (%d) -> yalniz arka isik 0: %d\n", r, b);
+	}
 	mutex_unlock(&k->tetik_kilit);
 	return r ? r : n;
 }

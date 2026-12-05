@@ -23,6 +23,8 @@
  * bellekteki yazmaç dosyası kullanılır (QEMU kuru koşusu; yazma izi dmesg'de "kk: iz").
  */
 #include <linux/backlight.h>
+#include <linux/clk.h>
+#include <linux/pm_runtime.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/i2c.h>
@@ -39,9 +41,12 @@
 #include <drm/drm_aperture.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_atomic_uapi.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
+#include <drm/drm_fb_helper.h>
+#include <linux/fb.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
@@ -61,6 +66,9 @@
 static bool iz = true;
 module_param(iz, bool, 0644);
 MODULE_PARM_DESC(iz, "log every hardware write (kk: iz)");
+static bool birebir49;
+module_param(birebir49, bool, 0644);
+MODULE_PARM_DESC(birebir49, "translate DW host constants to the vendor 4.9 values (F1-F9)");
 
 #define K7D_DSS_BOY	0x81000
 #define K7D_KUCUK	0x1000
@@ -81,6 +89,10 @@ struct k7d {
 	struct dw_mipi_dsi *dsi;
 	struct dw_mipi_dsi_plat_data pd;
 	bool dsi_bagli;
+	bool izin;		/* G88: modeset yalnız sysfs tetiği sırasında */
+	bool devralindi;	/* açılışta önyükleyici hattı "açık" okundu */
+	struct drm_atomic_state *askida;	/* dpms 0 ile saklanan durum */
+	struct mutex tetik_kilit;
 	phys_addr_t havuz, havuz_boy;
 	struct mutex yaz_kilit;
 	unsigned int n_iz, n_red;
@@ -137,8 +149,8 @@ static noinline int k7d_yaz(void *ctx, int h, u32 of, u32 val)
 		dev_info(k->dev, "kk: iz %05u %s %05x %08x\n", k->n_iz, k7c_hedef_ad[h], of, val);
 	if (k->sahte_kip) {
 		k->sahte[h][of / 4] = val;
-		if (h == K7C_DSS && of == K7C_RSTZ)	/* sahte PHY: kilit + 4 şerit durağan (cihaz 0x1529) */
-			k->sahte[h][(K7C_DSI + 0xb0) / 4] = (val & 1) ? 0x1529 : 0;
+		if (h == K7C_DSS && of == K7C_RSTZ)	/* sahte PHY: kilit + ULPS değil + 4 veri şeridi durağan (LP-11) */
+			k->sahte[h][(K7C_DSI + 0xb0) / 4] = (val & 1) ? (0x1529 | K7C_PHY_DURAGAN4) : 0;
 	} else {
 		switch (h) {
 		case K7C_LM:
@@ -185,7 +197,18 @@ static struct k7c_io k7d_io(struct k7d *k)
 /* ---------------- DW MIPI DSI yapıştırıcısı ---------------- */
 static void k7d_dsi_yaz(void *priv, u32 reg, u32 val)
 {
-	k7d_yaz(priv, K7C_DSS, K7C_DSI + reg, val);
+	int atla = 0;
+
+	if (birebir49) {	/* G88: 4.9-birebir anahtarı (F1-F9) */
+		u32 v49 = k7c_birebir49(reg, val, &atla);
+
+		if (atla || v49 != val)
+			dev_info(((struct k7d *)priv)->dev, "kk: iz birebir49 DSI+0x%02x: DW 0x%08x -> %s 0x%08x\n", reg, val,
+				 atla ? "ATLA" : "4.9", v49);
+		val = v49;
+	}
+	if (!atla)
+		k7d_yaz(priv, K7C_DSS, K7C_DSI + reg, val);
 }
 
 static u32 k7d_dsi_oku(void *priv, u32 reg)
@@ -241,6 +264,8 @@ static const struct dw_mipi_dsi_phy_ops k7d_phy_ops = {
 	.get_timing = k7d_timing,
 	.get_esc_clk_rate = k7d_esc,
 };
+
+static struct k7d *k7d_tek;	/* panel sürücüsünün PLL denetimi için (tek örnek) */
 
 static int k7d_host_attach(void *priv, struct mipi_dsi_device *d)
 {
@@ -321,6 +346,20 @@ static void k7d_crtc_flush(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	}
 }
 
+/* G88: modeset (tam kurulum / DPMS) yalnız sysfs tetiği sırasında; açılışta yalnız devralma + plane */
+static int k7d_crtc_check(struct drm_crtc *crtc, struct drm_atomic_state *st)
+{
+	struct k7d *k = container_of(crtc, struct k7d, crtc);
+	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(st, crtc);
+
+	if (drm_atomic_crtc_needs_modeset(cs) && !READ_ONCE(k->izin)) {
+		dev_warn(k->dev, "kk: drm: modeset REDDEDILDI (yalniz sysfs kur/dpms tetigiyle; active %d mode %d conn %d)\n",
+			 cs->active, cs->mode_changed, cs->connectors_changed);
+		return -EBUSY;
+	}
+	return 0;
+}
+
 static enum drm_mode_status k7d_crtc_mode_valid(struct drm_crtc *crtc, const struct drm_display_mode *m)
 {
 	return (m->hdisplay == k7c_boe.hact && m->vdisplay == k7c_boe.vact && m->clock == (int)k7c_boe.khz) ?
@@ -329,6 +368,7 @@ static enum drm_mode_status k7d_crtc_mode_valid(struct drm_crtc *crtc, const str
 
 static const struct drm_crtc_helper_funcs k7d_crtc_helper = {
 	.mode_valid = k7d_crtc_mode_valid,
+	.atomic_check = k7d_crtc_check,
 	.atomic_enable = k7d_crtc_enable,
 	.atomic_disable = k7d_crtc_disable,
 	.atomic_flush = k7d_crtc_flush,
@@ -439,6 +479,160 @@ static const struct drm_driver k7d_drv = {
 	.minor = 0,
 };
 
+/* ---------------- G88: devralma okuması + elle tetikler ---------------- */
+static const struct drm_display_mode k7p_mod;
+
+/* Önyükleyici hattı açıksa DRM durumu "açık, panel modunda, bağlayıcı bağlı" başlar: fbdev'in ilk commit'i modeset
+ * değildir, yalnız plane (E2-2 adres çevirme dizisi). DW/panel/LDI/GPIO'ya açılışta yazma yok. */
+static void k7d_devral(struct k7d *k)
+{
+	struct drm_crtc_state *cs = k->crtc.state;
+	struct drm_connector *conn = NULL, *c;
+	struct drm_connector_list_iter it;
+	u32 ldi = k7d_oku(k, K7C_DSS, K7C_LDI_CTRL);
+
+	if (!(ldi & 1)) {
+		dev_warn(k->dev, "kk: drm: LDI kapali (0x%x): devralma yok; modeset izinsiz reddedilir\n", ldi);
+		return;
+	}
+	drm_connector_list_iter_begin(&k->drm, &it);
+	drm_for_each_connector_iter(c, &it)
+		if (!conn)
+			conn = c;
+	drm_connector_list_iter_end(&it);
+	if (!conn || !cs || !conn->state || drm_atomic_set_mode_for_crtc(cs, &k7p_mod)) {
+		dev_warn(k->dev, "kk: drm: devralma durumu kurulamadi\n");
+		return;
+	}
+	cs->active = cs->enable = true;
+	cs->connector_mask = drm_connector_mask(conn);
+	cs->encoder_mask = drm_encoder_mask(&k->enc);
+	conn->state->crtc = &k->crtc;
+	conn->state->best_encoder = &k->enc;
+	k->devralindi = true;
+	k->ldi_acik = true;
+	/* DW köprüsü "açık" sayılır: ilk kapamadaki pclk kapatma ve pm_runtime_put dengeli olsun (pclk = sahte fixed-clock) */
+	{
+		struct clk *pc = devm_clk_get(k->dev, "pclk");
+
+		if (!IS_ERR(pc) && !clk_prepare_enable(pc))
+			pm_runtime_get_sync(k->dev);
+	}
+	dev_info(k->dev, "kk: drm: DEVRALMA: onyukleyici hatti acik okundu (LDI_CTRL 0x%x); acilista yalniz plane adresi\n", ldi);
+}
+
+static int k7d_askiya(struct k7d *k)
+{
+	struct drm_atomic_state *st;
+
+	if (k->askida)
+		return 0;
+	WRITE_ONCE(k->izin, true);
+	st = drm_atomic_helper_suspend(&k->drm);
+	WRITE_ONCE(k->izin, false);
+	if (IS_ERR(st))
+		return PTR_ERR(st);
+	k->askida = st;
+	return 0;
+}
+
+static int k7d_uyandir(struct k7d *k)
+{
+	int r;
+
+	if (!k->askida)
+		return 0;
+	WRITE_ONCE(k->izin, true);
+	r = drm_atomic_helper_resume(&k->drm, k->askida);
+	WRITE_ONCE(k->izin, false);
+	if (!r)
+		k->askida = NULL;
+	return r;
+}
+
+/* kur <- 1: tam kurulum = DPMS kapat (4.9 kapama sırası) + DPMS aç (4.9 açma sırası, PLL denetimi, DCS) */
+static ssize_t kur_store(struct device *dev, struct device_attribute *a, const char *buf, size_t n)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+	int r;
+
+	if (!sysfs_streq(buf, "1"))
+		return -EINVAL;
+	mutex_lock(&k->tetik_kilit);
+	dev_info(dev, "kk: drm: TAM KURULUM basladi (birebir49=%d)\n", birebir49);
+	r = k->askida ? -EBUSY : k7d_askiya(k);
+	if (!r)
+		r = k7d_uyandir(k);
+	dev_info(dev, "kk: drm: TAM KURULUM bitti: %d (yazma %u, red %u)\n", r, k->n_iz, k->n_red);
+	mutex_unlock(&k->tetik_kilit);
+	return r ? r : n;
+}
+static DEVICE_ATTR_WO(kur);
+
+static ssize_t dpms_store(struct device *dev, struct device_attribute *a, const char *buf, size_t n)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+	int r;
+
+	if (!sysfs_streq(buf, "0") && !sysfs_streq(buf, "1"))
+		return -EINVAL;
+	mutex_lock(&k->tetik_kilit);
+	r = sysfs_streq(buf, "0") ? k7d_askiya(k) : k7d_uyandir(k);
+	dev_info(dev, "kk: drm: DPMS %s: %d (yazma %u, red %u)\n", sysfs_streq(buf, "0") ? "KAPAT" : "AC", r, k->n_iz,
+		 k->n_red);
+	mutex_unlock(&k->tetik_kilit);
+	return r ? r : n;
+}
+static DEVICE_ATTR_WO(dpms);
+
+/* desen <- 1: fbdev tamponuna soldan sağa kırmızı, yeşil, mavi, beyaz dikey çubuklar (XRGB8888; yalnız RAM) */
+static ssize_t desen_store(struct device *dev, struct device_attribute *a, const char *buf, size_t n)
+{
+	static const u32 renk[4] = { 0x00ff0000, 0x0000ff00, 0x000000ff, 0x00ffffff };
+	struct k7d *k = dev_get_drvdata(dev);
+	struct fb_info *fi = k->drm.fb_helper ? k->drm.fb_helper->info : NULL;
+	u32 *satir;
+	unsigned int x, y;
+
+	if (!sysfs_streq(buf, "1"))
+		return -EINVAL;
+	if (!fi || !fi->screen_buffer || fi->var.bits_per_pixel != 32)
+		return -ENODEV;
+	satir = kmalloc_array(fi->var.xres, 4, GFP_KERNEL);
+	if (!satir)
+		return -ENOMEM;
+	for (x = 0; x < fi->var.xres; x++)
+		satir[x] = renk[x * 4 / fi->var.xres];
+	for (y = 0; y < fi->var.yres; y++)
+		memcpy((u8 *)fi->screen_buffer + (size_t)y * fi->fix.line_length, satir, fi->var.xres * 4);
+	kfree(satir);
+	wmb();
+	dev_info(dev, "kk: drm: DESEN: soldan saga kirmizi 0x00ff0000, yesil 0x0000ff00, mavi 0x000000ff, beyaz (XRGB8888)\n");
+	return n;
+}
+static DEVICE_ATTR_WO(desen);
+
+/* durum: yalnız okuma. DSI INT_ST0/1 okununca silinir: "son okumadan beri" (4.9 da hata logunda okur). */
+static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "devralindi=%d askida=%d birebir49=%d PHY_STATUS=0x%04x PWR_UP=%u MODE_CFG=%u LPCLK=%u VID_MODE=0x%x LDI_CTRL=0x%x LDI_INTS=0x%08x(unflow %u) CTL0_STATUS=0x%x D2_ADDR0=0x%08x DSI_INT_ST0=0x%x INT_ST1=0x%x LM04=0x%x LM05=0x%x yazma=%u red=%u\n",
+			  k->devralindi, !!k->askida, birebir49, k7d_oku(k, K7C_DSS, K7C_PHY_ST),
+			  k7d_oku(k, K7C_DSS, K7C_DSI + 0x04), k7d_oku(k, K7C_DSS, K7C_DSI + 0x34),
+			  k7d_oku(k, K7C_DSS, K7C_DSI + 0x94), k7d_oku(k, K7C_DSS, K7C_DSI + 0x38),
+			  k7d_oku(k, K7C_DSS, K7C_LDI_CTRL), k7d_oku(k, K7C_DSS, K7_LDI0_INTS),
+			  !!(k7d_oku(k, K7C_DSS, K7_LDI0_INTS) & K7_BIT_UNFLOW), k7d_oku(k, K7C_DSS, K7_CTL0_STATUS),
+			  k7d_oku(k, K7C_DSS, K7_D2_ADDR0), k7d_oku(k, K7C_DSS, K7C_DSI + 0xbc),
+			  k7d_oku(k, K7C_DSS, K7C_DSI + 0xc0), k7d_oku(k, K7C_LM, 0x04), k7d_oku(k, K7C_LM, 0x05),
+			  k->n_iz, k->n_red);
+}
+static DEVICE_ATTR_RO(durum);
+
+static struct attribute *k7d_attrs[] = { &dev_attr_kur.attr, &dev_attr_dpms.attr, &dev_attr_desen.attr,
+					 &dev_attr_durum.attr, NULL };
+ATTRIBUTE_GROUPS(k7d);
+
 /* ---------------- sahte kip (QEMU kuru koşusu) başlangıç değerleri = cihaz okumaları (G84-G86) ---------------- */
 static void k7d_sahte_tohum(struct k7d *k)
 {
@@ -517,6 +711,7 @@ static int k7d_probe(struct platform_device *pdev)
 		return PTR_ERR(k);
 	k->dev = dev;
 	mutex_init(&k->yaz_kilit);
+	mutex_init(&k->tetik_kilit);
 	platform_set_drvdata(pdev, k);
 	r = k7d_kaynak(pdev, k);
 	if (r)
@@ -536,7 +731,7 @@ static int k7d_probe(struct platform_device *pdev)
 	/* arka ışık kipi: LM36274 0x02 bit3 (1 doğrusal; önyükleyici 0x68). Yalnız okuma; 0x02 YAZILMAZ (E2-4). */
 	r = k7d_oku(k, K7C_LM, 0x02);
 	k->bl_dogrusal = (r == (int)0xdeadbeef) ? 1 : !!(r & 0x08);
-	bp.brightness = 4000;	/* 4.9 bl-def; doğrusal kipte kod tavanı 1433 */
+	bp.brightness = 881;	/* G88: önyükleyici kodu 1252'ye denk seviye (bl_lvl_map(881) = 1252) */
 	k->bl = devm_backlight_device_register(dev, "kirin710-bl", dev, k, &k7d_bl_ops, &bp);
 	if (IS_ERR(k->bl))
 		return PTR_ERR(k->bl);
@@ -580,8 +775,10 @@ static int k7d_probe(struct platform_device *pdev)
 	if (r)
 		goto dsi;
 	drm_mode_config_reset(&k->drm);
+	k7d_devral(k);
 	if (!k->sahte_kip)
 		drm_aperture_remove_framebuffers(&k7d_drv);	/* simplefb devri */
+	WRITE_ONCE(k7d_tek, k);
 	r = drm_dev_register(&k->drm, 0);
 	if (r)
 		goto bind;
@@ -620,7 +817,7 @@ static struct platform_driver k7d_pdrv = {
 	.probe = k7d_probe,
 	.remove = k7d_remove,
 	.shutdown = k7d_shutdown,
-	.driver = { .name = "kirin710-drm", .of_match_table = k7d_of },
+	.driver = { .name = "kirin710-drm", .of_match_table = k7d_of, .dev_groups = k7d_groups },
 };
 
 /* ---------------- panel: BOE NT36682A (DCS yalnız 4.9 DT komutları) ---------------- */
@@ -651,8 +848,20 @@ static int k7p_ff10(struct mipi_dsi_device *d)
 static int k7p_prepare(struct drm_panel *p)
 {
 	struct k7p *k = container_of(p, struct k7p, panel);
+	struct k7d *c = READ_ONCE(k7d_tek);
+	struct k7c_io io;
+	u32 st = 0;
 	int r;
 
+	/* F12: PLL kilidi + 4 şerit durağan (4.9 mipi_init yalnız okuma kısmı); yoksa DCS GÖNDERİLMEZ */
+	if (!c)
+		return -ENODEV;
+	io = k7d_io(c);
+	r = k7c_pll_denetle(&io, 50, &st);
+	dev_info(&k->dsi->dev, "kk: panel: PLL denetimi PHY_STATUS 0x%04x -> %s\n", st,
+		 r ? "KILIT YOK: DCS GONDERILMEDI (DUR)" : "kilit + 4 serit duragan");
+	if (r)
+		return -EIO;
 	r = k7p_ff10(k->dsi);
 	udelay(10);
 	if (!r)

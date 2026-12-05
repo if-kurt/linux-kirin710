@@ -235,15 +235,14 @@ static inline int k7c_gpio(const struct k7c_io *io, int hedef, int pin, int dege
 #define K7C_PMIC_LDO4_CTRL	0x14u	/* b0 enable (hisi_regulator_spmi.c:125-160) */
 #define K7C_PMIC_LDO4_VSET	0x4du	/* [2:0] = 5 -> 1,85 V */
 
-/* açma: iovcc (ldo4 1,85 V) 2 ms -> vsp 4 ms -> vsn 12 ms -> reset H5 L5 H12 -> LP11 5 ms. LM36274 init 4.9'da
- * en başta (13 yazma) — ana hatta önyükleyici değeri korunur (0x02 YAZILMAZ: E2-4), yalnız parlaklık yazılır. */
+/* açma (G88: rail'e dokunulmaz — iovcc/ldo4 önyükleyicinin bıraktığı gibi AÇIK, ldo17 yok; PMIC yazması E2-4):
+ * 4.9 sırası: (vci 3 ms + iovcc 2 ms beklemeleri korunur) -> vsp 4 ms -> vsn 12 ms -> reset H5 L5 H12 -> LP11 5 ms.
+ * LM36274 init 4.9'da en başta (13 yazma) — ana hatta önyükleyici değeri korunur (0x02/bias YAZILMAZ). */
 static inline int k7c_panel_guc_ac(const struct k7c_io *io)
 {
 	int r = 0;
 
-	r |= io->wr(io->ctx, K7C_PMIC, K7C_PMIC_LDO4_VSET, (io->rd(io->ctx, K7C_PMIC, K7C_PMIC_LDO4_VSET) & ~7u) | 5);
-	r |= io->wr(io->ctx, K7C_PMIC, K7C_PMIC_LDO4_CTRL, io->rd(io->ctx, K7C_PMIC, K7C_PMIC_LDO4_CTRL) | 1);
-	io->bekle_us(io->ctx, 3000 + 2000);	/* delay-af-vci-on 3 ms koşulsuz (vci yok) + iovcc 2 ms */
+	io->bekle_us(io->ctx, 3000 + 2000);
 	r |= k7c_gpio(io, K7C_GPIO4, K7C_PIN_VSP, 1);
 	io->bekle_us(io->ctx, 4000);
 	r |= k7c_gpio(io, K7C_GPIO5, K7C_PIN_VSN, 1);
@@ -257,7 +256,7 @@ static inline int k7c_panel_guc_ac(const struct k7c_io *io)
 	return r;
 }
 
-/* kapama (DCS 0x28/0x10 sonrası): 5 ms -> reset 0, 5 ms -> vsn 0 (5) -> vsp 0 (5) -> iovcc kapalı (3 ms).
+/* kapama (DCS 0x28/0x10 sonrası): 5 ms -> reset 0, 5 ms -> vsn 0 (5) -> vsp 0 (5) -> (iovcc 3 ms beklemesi; rail AÇIK kalır).
  * 4.9 vsn/vsp'yi sonra girişe çevirir (LH:550-575); burada yön değişmez (çıkış 0) — fark listesinde. */
 static inline int k7c_panel_guc_kapat(const struct k7c_io *io)
 {
@@ -269,10 +268,59 @@ static inline int k7c_panel_guc_kapat(const struct k7c_io *io)
 	r |= k7c_gpio(io, K7C_GPIO5, K7C_PIN_VSN, 0);
 	io->bekle_us(io->ctx, 5000);
 	r |= k7c_gpio(io, K7C_GPIO4, K7C_PIN_VSP, 0);
-	io->bekle_us(io->ctx, 5000);
-	r |= io->wr(io->ctx, K7C_PMIC, K7C_PMIC_LDO4_CTRL, io->rd(io->ctx, K7C_PMIC, K7C_PMIC_LDO4_CTRL) & ~1u);
-	io->bekle_us(io->ctx, 3000);
+	io->bekle_us(io->ctx, 5000 + 3000);
 	return r;
+}
+
+/* ---------------- F12: PLL kilit denetimi (4.9 mipi_init :921-960 yalnız okuma kısmı; DCS'den önce) ---------------- */
+#define K7C_PHY_ST		(K7C_DSI + 0xb0)
+#define K7C_PHY_KILIT		(1u << 0)
+#define K7C_PHY_DURAGAN4	((1u << 4) | (1u << 7) | (1u << 9) | (1u << 11))	/* 4 veri şeridi stopstate */
+/* 0 = kilit + 4 şerit durağan; < 0 zaman aşımı (DCS GÖNDERİLMEZ). *st son okunan değer. */
+static inline int k7c_pll_denetle(const struct k7c_io *io, unsigned int azami_ms, u32 *st)
+{
+	unsigned int i;
+
+	for (i = 0; i <= azami_ms; i++) {
+		*st = io->rd(io->ctx, K7C_DSS, K7C_PHY_ST);
+		if ((*st & K7C_PHY_KILIT) && (*st & K7C_PHY_DURAGAN4) == K7C_PHY_DURAGAN4)
+			return 0;
+		io->bekle_us(io->ctx, 1000);
+	}
+	return -1;
+}
+
+/* ---------------- 4.9-birebir anahtarı: DW host sabitlerini 4.9 değerlerine çevirir (F1-F9) ----------------
+ * Dönüş: yazılacak değer; *atla = 1 ise yazma yapılmaz (4.9'un hiç yazmadığı yazmaç). Yalnız DW host yazmaçları. */
+static inline u32 k7c_birebir49(u32 reg, u32 val, int *atla)
+{
+	*atla = 0;
+	switch (reg) {
+	case 0x08:	/* CLKMGR: TO_CLK_DIV 8 (4.9 clk_division iki alana) */
+		return (val & 0xff) | (8u << 8);
+	case 0x18:	/* DPI_LP_CMD_TIM: outvact 4, invact 0 */
+		return 0x40000;
+	case 0x2c:	/* PCKHDL_CFG: EOTP + BTA (ECC/CRC alım kapalı) */
+		return val & 0x5;
+	case 0x38:	/* VID_MODE_CFG: LP komut biti (b15) hep 1 (0xbf02) */
+		return val | (1u << 15);
+	case 0x48:	/* HSA 12 -> 11 */
+		return val == 12 ? 11 : val;
+	case 0x4c:	/* HBP 34 -> 33 */
+		return val == 34 ? 33 : val;
+	case 0x50:	/* HLINE 979 -> 978 */
+		return val == 979 ? 978 : val;
+	case 0x78:	/* TO_CNT_CFG 0 -> 0x7ff */
+		return 0x7ff;
+	case 0xa4:	/* PHY_IF_CFG stop-wait 0x20 -> 10 */
+		return (val & 0xff) | (10u << 8);
+	case 0xf4:	/* PHY_TMR_RD 0x2710 -> 0x7fff */
+		return 0x7fff;
+	case 0x8c: case 0xc4: case 0xc8:	/* BTA_TO, INT_MSK0/1: 4.9 yazmaz */
+		*atla = 1;
+		return val;
+	}
+	return val;
 }
 
 /* ---------------- arka ışık (LM36274) ---------------- */
@@ -514,7 +562,7 @@ static inline int k7c_yazma_izinli(int hedef, u32 of, u32 val)
 	case K7C_LM:
 		return (of == 0x04 && val <= 7) || (of == 0x05 && val <= (K7C_BL_KOD_TAVAN >> 3));
 	case K7C_PMIC:
-		return (of == K7C_PMIC_LDO4_VSET && (val & 7) == 5) || of == K7C_PMIC_LDO4_CTRL;
+		return 0;	/* G88: rail'e dokunulmaz (E2-4) */
 	}
 	return 0;
 }

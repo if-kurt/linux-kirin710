@@ -110,7 +110,7 @@ static u32 k7d_oku(void *ctx, int h, u32 of)
 	if (h < 0 || h >= K7C_HEDEF_SAYI || of + 4 > k7d_boy[h] + (h >= K7C_LM ? 3 : 0))
 		return 0xdeadbeef;
 	if (k->sahte_kip) {
-		u32 x = k->sahte[h][of / 4];
+		u32 x = k->sahte[h][h >= K7C_LM ? of : of / 4];
 
 		/* sahte: tek atımlık flush 0 okunur; DSI durumları hazır */
 		if (h == K7C_DSS && (of == K7_RCH6_FLUSH_EN || of == 0x10128u))
@@ -148,7 +148,7 @@ static noinline int k7d_yaz(void *ctx, int h, u32 of, u32 val)
 	if (iz)
 		dev_info(k->dev, "kk: iz %05u %s %05x %08x\n", k->n_iz, k7c_hedef_ad[h], of, val);
 	if (k->sahte_kip) {
-		k->sahte[h][of / 4] = val;
+		k->sahte[h][h >= K7C_LM ? of : of / 4] = val;
 		if (h == K7C_DSS && of == K7C_RSTZ)	/* sahte PHY: kilit + ULPS değil + 4 veri şeridi durağan (LP-11) */
 			k->sahte[h][(K7C_DSI + 0xb0) / 4] = (val & 1) ? (0x1529 | K7C_PHY_DURAGAN4) : 0;
 	} else {
@@ -511,6 +511,20 @@ static void k7d_devral(struct k7d *k)
 	conn->state->best_encoder = &k->enc;
 	k->devralindi = true;
 	k->ldi_acik = true;
+	/* G89: panel önyükleyicide açık — drm_panel durumu da "hazır + açık" olsun; yoksa ilk DPMS kapatmada
+	 * panel disable (arka ışık 0 + DCS 0x28/0x10) atlanır ve arka ışık yanık kalır. */
+	{
+		struct device_node *pn = of_get_child_by_name(k->dev->of_node, "panel");
+		struct drm_panel *p = pn ? of_drm_find_panel(pn) : ERR_PTR(-ENODEV);
+
+		of_node_put(pn);
+		if (!IS_ERR(p)) {
+			p->prepared = true;
+			p->enabled = true;
+		} else {
+			dev_warn(k->dev, "kk: drm: panel bulunamadi (%ld): ilk DPMS kapatmada panel disable atlanir\n", PTR_ERR(p));
+		}
+	}
 	/* DW köprüsü "açık" sayılır: ilk kapamadaki pclk kapatma ve pm_runtime_put dengeli olsun (pclk = sahte fixed-clock) */
 	{
 		struct clk *pc = devm_clk_get(k->dev, "pclk");
@@ -655,9 +669,11 @@ static void k7d_sahte_tohum(struct k7d *k)
 	d[K7_D2_ADDR0 / 4] = K7_FB_ADRES;
 	k->sahte[K7C_GPIO4][K7C_GPIODIR / 4] = 0xc9;
 	k->sahte[K7C_GPIO5][K7C_GPIODIR / 4] = 0x31;
-	k->sahte[K7C_LM][0x02 / 4] = 0x68;
-	k->sahte[K7C_PMIC][K7C_PMIC_LDO4_CTRL / 4] = 3;
-	k->sahte[K7C_PMIC][K7C_PMIC_LDO4_VSET / 4] = 5;
+	k->sahte[K7C_LM][0x02] = 0x68;
+	k->sahte[K7C_LM][0x04] = 0x04;	/* önyükleyici 1252/2047 */
+	k->sahte[K7C_LM][0x05] = 0x9c;
+	k->sahte[K7C_PMIC][K7C_PMIC_LDO4_CTRL] = 3;
+	k->sahte[K7C_PMIC][K7C_PMIC_LDO4_VSET] = 5;
 }
 
 static void k7d_sahte_birak(void *v)
@@ -678,7 +694,7 @@ static int k7d_kaynak(struct platform_device *pdev, struct k7d *k)
 	k->sahte_kip = of_property_read_bool(pdev->dev.of_node, "karakutu,sahte");
 	if (k->sahte_kip) {
 		for (i = 0; i < K7C_HEDEF_SAYI; i++) {
-			k->sahte[i] = vzalloc(k7d_boy[i] + 4);
+			k->sahte[i] = vzalloc((k7d_boy[i] + 4) * (i >= K7C_LM ? 4 : 1));	/* LM/PMIC bayt adresli */
 			if (!k->sahte[i])
 				return -ENOMEM;
 		}

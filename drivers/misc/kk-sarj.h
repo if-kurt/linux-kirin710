@@ -47,6 +47,11 @@ int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
 static inline int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli) { return -ENODEV; }
 #endif
 
+#if IS_ENABLED(CONFIG_KK_SARJ_TEST)
+/* G87 E2-2b ölçüm düzeni: SARJ durumundaysa pencere başından geçen ms, değilse -1 (salt okuma) */
+int kk_sarj_pencere_ms(void);
+#endif
+
 #if IS_ENABLED(CONFIG_KK_HI6523_DENEY)
 /* Faz 2: elle tetiklenen tek seferlik CHG_EN deneyi (sysfs "deney/"); dev'e bağlanır */
 int kk_deney_kaydet(struct device *dev, const struct kk_sarj_arka *a);

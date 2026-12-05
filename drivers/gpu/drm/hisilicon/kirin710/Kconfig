@@ -11,7 +11,7 @@ config DRM_KIRIN710_KK
 
 config DRM_KIRIN710_KK_DENEY
 	bool "Kirin 710 DSS power experiments (Kara Kutu E2-2b, TEST image only)"
-	depends on DRM_KIRIN710_KK && KK_SENSOR_OKUMA && KK_LM36274_TEST
+	depends on DRM_KIRIN710_KK && KK_SENSOR_OKUMA && KK_LM36274_TEST && KK_SARJ_TEST
 	help
 	  Test image only. Adds sysfs "deney" experiments on the taken-over
 	  pipeline (panel sleep via DCS 0x28/0x10 and wake 0x11/0x29, backlight

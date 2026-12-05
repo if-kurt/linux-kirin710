@@ -589,6 +589,24 @@ static int kk_kapanis_kancasi(struct notifier_block *nb, unsigned long olay, voi
 
 /* ---------------- sysfs (yalnız daraltma) ---------------- */
 
+#if IS_ENABLED(CONFIG_KK_SARJ_TEST)
+/* G87 E2-2b (YALNIZ test imajı): ölçüm düzeni için salt okuma — SARJ durumundaysa pencere başından geçen ms, değilse -1 */
+int kk_sarj_pencere_ms(void)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	int r = -1;
+
+	if (!s)
+		return -ENODEV;
+	mutex_lock(&s->kilit);
+	if (s->d == D_SARJ)
+		r = jiffies_to_msecs(jiffies - s->d_bas);
+	mutex_unlock(&s->kilit);
+	return r;
+}
+EXPORT_SYMBOL_GPL(kk_sarj_pencere_ms);
+#endif
+
 static ssize_t durum_show(struct device *dev, struct device_attribute *at, char *buf)
 {
 	struct kk_sarj *s = READ_ONCE(kk_tek);

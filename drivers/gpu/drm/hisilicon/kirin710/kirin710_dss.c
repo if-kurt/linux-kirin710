@@ -276,6 +276,7 @@ static DEVICE_ATTR_WO(geri);
  */
 int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
 int kk_lm_deney(int ac);
+int kk_sarj_pencere_ms(void);
 
 static int k7b_bekci_s(struct k7 *k)
 {
@@ -310,20 +311,16 @@ static int k7b_unflow(struct k7 *k, u32 ints0)
 /* sn saniye örnekle (ilk 'atla' örnek istatistiğe girmez). 0 tamam, -1 iptal, -2 underflow */
 static int k7b_ornekle(struct k7 *k, int sn, int atla, struct k7b_ist *ist, bool *bitti, bool unflow_izle, u32 ints0)
 {
-	int i, ib, vb, ard = 0;
+	int i, ib, vb;
 
 	for (i = 0; i < sn; i++) {
 		if (READ_ONCE(k->dn_iptal))
 			return -1;
 		msleep(1000);
+		if (kk_sarj_pencere_ms() < 0)
+			*bitti = true;	/* ölçüm şarj penceresi dışına taştı (ACL değil): şüpheli */
 		if (k7b_ornek(&ib, &vb))
 			continue;
-		if (ib > -12) {
-			if (++ard >= 3)
-				*bitti = true;
-		} else {
-			ard = 0;
-		}
 		if (ist && i >= atla)
 			k7b_ist_ekle(ist, ib, vb);
 		if (unflow_izle && i % 5 == 4 && k7b_unflow(k, ints0))
@@ -434,7 +431,6 @@ static int k7b_is(void *v)
 {
 	struct k7 *k = v;
 	struct k7_io io = k7_io_sablon;
-	struct k7b_pencere p = { 0 };
 	struct k7b_ist on = { 0 }, dny = { 0 }, dny2 = { 0 }, son = { 0 };
 	struct k7_durum d;
 	bool bitti = false;
@@ -444,12 +440,16 @@ static int k7b_is(void *v)
 	long o1, o2, o3, sd, dl;
 
 	io.ctx = k;
-	dev_info(k->dev, "kk: dss: deney %s: sarj penceresi bekleniyor (<= 420 sn)\n", k->dn_tur);
+	dev_info(k->dev, "kk: dss: deney %s: yeni sarj penceresi bekleniyor (<= 420 sn; G45 duzeni, kk_sarj_pencere_ms)\n",
+		 k->dn_tur);
 	for (i = 0; i < 420; i++) {
+		int pms;
+
 		if (READ_ONCE(k->dn_iptal))
 			goto cik;
 		msleep(1000);
-		if (!k7b_ornek(&ib, &vb) && k7b_pencere_adim(&p, ib))
+		pms = kk_sarj_pencere_ms();
+		if (pms >= 0 && pms <= 20000 && !k7b_ornek(&ib, &vb))
 			break;
 	}
 	if (i >= 420) {

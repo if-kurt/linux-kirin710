@@ -26,6 +26,8 @@
 #include <linux/clk.h>
 #include <linux/pm_runtime.h>
 #include <linux/delay.h>
+#include <linux/hrtimer.h>
+#include <linux/interrupt.h>
 #include <linux/dma-mapping.h>
 #include <linux/i2c.h>
 #include <linux/io.h>
@@ -68,6 +70,10 @@ module_param(iz, bool, 0644);
 MODULE_PARM_DESC(iz, "log every hardware write (kk: iz)");
 static bool birebir49;
 module_param(birebir49, bool, 0644);
+/* G90: vblank kaynağı. 1 = LDI vsync kesmesi (fırtına/hata -> 2), 2 = hrtimer benzetimi (kare süresi moddan) */
+static uint vblank_kip = 1;
+module_param(vblank_kip, uint, 0444);
+MODULE_PARM_DESC(vblank_kip, "vblank source: 1 LDI vsync interrupt (falls back to 2), 2 hrtimer emulation");
 MODULE_PARM_DESC(birebir49, "translate DW host constants to the vendor 4.9 values (F1-F9)");
 
 #define K7D_DSS_BOY	0x81000
@@ -97,6 +103,23 @@ struct k7d {
 	struct mutex yaz_kilit;
 	unsigned int n_iz, n_red;
 	bool ldi_acik;
+	/* G90: vblank */
+	int irq;
+	uint vkip;			/* etkin kaynak: 1 kesme, 2 benzetim */
+	bool vbl_acik;
+	struct hrtimer vbl_zaman;
+	struct work_struct vbl_is;
+	ktime_t vbl_periyot;
+	u64 n_vbl, n_kesme, n_kesme_bos;
+	unsigned long firtina_jiffies;
+	uint firtina_say;
+	bool firtina;
+	/* G90: uyanma parlaklığı (DPMS açışında uygulanır; /var/lib/kk-kok/ekran-parlaklik -> bekçi yazar) */
+	uint uyanma;
+	/* G90: ekran görüntüsü (taranan tamponun RAM kopyası; yalnız okuma) */
+	struct mutex kare_kilit;
+	void *kare;
+	size_t kare_boy;
 };
 
 static const u32 k7d_boy[K7C_HEDEF_SAYI] = { K7D_DSS_BOY, K7D_KUCUK, K7D_KUCUK, K7D_KUCUK, 0x20, 0x100 };
@@ -293,6 +316,141 @@ static int k7d_bl_update(struct backlight_device *bd)
 
 static const struct backlight_ops k7d_bl_ops = { .update_status = k7d_bl_update, .options = BL_CORE_SUSPENDRESUME };
 
+/* ---------------- G90: vblank (LDI vsync kesmesi; yedek hrtimer benzetimi) ---------------- */
+static void k7d_vbl_olay(struct k7d *k)
+{
+	k->n_vbl++;
+	drm_crtc_handle_vblank(&k->crtc);
+}
+
+static enum hrtimer_restart k7d_vbl_zaman(struct hrtimer *t)
+{
+	struct k7d *k = container_of(t, struct k7d, vbl_zaman);
+
+	if (!READ_ONCE(k->vbl_acik) || READ_ONCE(k->vkip) != 2)
+		return HRTIMER_NORESTART;
+	k7d_vbl_olay(k);
+	hrtimer_forward_now(t, k->vbl_periyot);
+	return HRTIMER_RESTART;
+}
+
+static void k7d_benzetim_baslat(struct k7d *k)
+{
+	if (!hrtimer_active(&k->vbl_zaman))
+		hrtimer_start(&k->vbl_zaman, k->vbl_periyot, HRTIMER_MODE_REL);
+}
+
+/* kesme kaynağı (K7C_VBL_*: 4.9 hisi_fb_isr yolu, kirin710-e23-karar.h); yazmalar tek yazma işlevinden, geri okumalı.
+ * aç (4.9 dpe_interrupt_clear -> unmask sırası): LDI INTS <- VSYNC, GLB INTS <- ITF0 (W1C), LDI MSK, GLB MSK.
+ * kapa: yalnız LDI MSK <- ~0. ilk (probe): LDI MSK + GLB MSK <- ~0 (önyükleyicinin açık bıraktığı kaynaklar susar). */
+enum { K7D_KESME_KAPA, K7D_KESME_AC, K7D_KESME_ILK };
+
+static int k7d_kesme_maske(struct k7d *k, int ne)
+{
+	u32 lm = ne == K7D_KESME_AC ? K7C_VBL_MSK_ACIK : K7C_VBL_MSK_KAPALI;
+	u32 gm = ne == K7D_KESME_AC ? K7C_VBL_GLB_MSK_ACIK : K7C_VBL_MSK_KAPALI;
+	u32 g1, g2;
+	int r = 0;
+
+	if (ne == K7D_KESME_ILK)
+		dev_info(k->dev, "kk: drm: vblank kesme: onyukleyici maskeleri LDI 0x%08x GLB 0x%08x, INTS LDI 0x%08x GLB 0x%08x\n",
+			 k7d_oku(k, K7C_DSS, K7C_VBL_MSK), k7d_oku(k, K7C_DSS, K7C_VBL_GLB_MSK),
+			 k7d_oku(k, K7C_DSS, K7C_VBL_INTS), k7d_oku(k, K7C_DSS, K7C_VBL_GLB_INTS));
+	if (ne == K7D_KESME_AC) {
+		r |= k7d_yaz(k, K7C_DSS, K7C_VBL_INTS, K7C_VBL_VSYNC);
+		r |= k7d_yaz(k, K7C_DSS, K7C_VBL_GLB_INTS, K7C_VBL_GLB_ITF0);
+	}
+	r |= k7d_yaz(k, K7C_DSS, K7C_VBL_MSK, lm);
+	if (ne != K7D_KESME_KAPA)
+		r |= k7d_yaz(k, K7C_DSS, K7C_VBL_GLB_MSK, gm);
+	g1 = k7d_oku(k, K7C_DSS, K7C_VBL_MSK);
+	g2 = k7d_oku(k, K7C_DSS, K7C_VBL_GLB_MSK);
+	if (r || g1 != lm || (ne != K7D_KESME_KAPA && g2 != gm)) {
+		dev_err(k->dev, "kk: drm: vblank maske %d: rc %d, geri okuma LDI 0x%08x (beklenen 0x%08x) GLB 0x%08x (0x%08x) TUTMADI\n",
+			ne, r, g1, lm, g2, gm);
+		return r ? r : -EIO;
+	}
+	return 0;
+}
+
+static void k7d_firtina(struct k7d *k, const char *neden)
+{
+	k->firtina = true;
+	WRITE_ONCE(k->vkip, 2);
+	disable_irq_nosync(k->irq);
+	dev_warn(k->dev, "kk: drm: vblank kesmesi KAPATILDI (%s; kesme %llu, bos %llu) -> hrtimer benzetimi\n", neden,
+		 k->n_kesme, k->n_kesme_bos);
+	if (READ_ONCE(k->vbl_acik))
+		k7d_benzetim_baslat(k);
+}
+
+/* iş parçacıklı kesme (tek yazma işlevi uyuyabilir: mutex). Okunan: LDI_CPU_ITF_INTS; yazılan: aynı bitlerle temizleme */
+static irqreturn_t k7d_kesme(int irq, void *v)
+{
+	struct k7d *k = v;
+	u32 ints = k7d_oku(k, K7C_DSS, K7C_VBL_INTS);
+
+	k->n_kesme++;
+	if (time_after(jiffies, k->firtina_jiffies + HZ)) {
+		k->firtina_jiffies = jiffies;
+		k->firtina_say = 0;
+	}
+	if (++k->firtina_say > K7C_VBL_FIRTINA) {
+		k7d_kesme_maske(k, K7D_KESME_KAPA);
+		k7d_firtina(k, "firtina");
+		return IRQ_HANDLED;
+	}
+	if (ints == 0xdeadbeef || !(ints & K7C_VBL_BITLER)) {
+		k->n_kesme_bos++;
+		return IRQ_NONE;
+	}
+	/* W1C (4.9 gibi önce LDI, sonra GLB); yalnız VSYNC/ITF0 */
+	if (k7d_yaz(k, K7C_DSS, K7C_VBL_INTS, K7C_VBL_VSYNC) || k7d_yaz(k, K7C_DSS, K7C_VBL_GLB_INTS, K7C_VBL_GLB_ITF0)) {
+		k7d_kesme_maske(k, K7D_KESME_KAPA);
+		k7d_firtina(k, "temizleme reddedildi");
+		return IRQ_HANDLED;
+	}
+	if ((ints & K7C_VBL_VSYNC) && READ_ONCE(k->vkip) == 1 && READ_ONCE(k->vbl_acik))
+		k7d_vbl_olay(k);
+	return IRQ_HANDLED;
+}
+
+static int k7d_vbl_ac(struct drm_crtc *crtc)
+{
+	struct k7d *k = container_of(crtc, struct k7d, crtc);
+
+	WRITE_ONCE(k->vbl_acik, true);
+	if (READ_ONCE(k->vkip) == 1)
+		schedule_work(&k->vbl_is);	/* maske yazması uyuyabilir (I2C değil ama tek yazma işlevi mutex alır) */
+	else
+		k7d_benzetim_baslat(k);
+	return 0;
+}
+
+static void k7d_vbl_kapa(struct drm_crtc *crtc)
+{
+	struct k7d *k = container_of(crtc, struct k7d, crtc);
+
+	WRITE_ONCE(k->vbl_acik, false);
+	if (READ_ONCE(k->vkip) == 1)
+		schedule_work(&k->vbl_is);
+	else
+		hrtimer_try_to_cancel(&k->vbl_zaman);	/* geri çağrı vbl_acik=0 görünce durur */
+}
+
+static void k7d_vbl_is_fn(struct work_struct *w)
+{
+	struct k7d *k = container_of(w, struct k7d, vbl_is);
+	bool ac = READ_ONCE(k->vbl_acik);
+
+	if (READ_ONCE(k->vkip) != 1)
+		return;
+	if (k7d_kesme_maske(k, ac ? K7D_KESME_AC : K7D_KESME_KAPA)) {
+		k7d_kesme_maske(k, K7D_KESME_KAPA);
+		k7d_firtina(k, "maske geri okumasi tutmadi");
+	}
+}
+
 /* ---------------- CRTC ---------------- */
 static void k7d_crtc_enable(struct drm_crtc *crtc, struct drm_atomic_state *st)
 {
@@ -309,6 +467,7 @@ static void k7d_crtc_enable(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	k7d_yaz(k, K7C_CRG, K7C_PERRSTDIS3, K7C_PRST_DSI0);
 	k7d_bekle_us(k, 1000);
 	k7c_panel_guc_ac(&io);
+	drm_crtc_vblank_on(crtc);
 }
 
 static void k7d_crtc_disable(struct drm_crtc *crtc, struct drm_atomic_state *st)
@@ -317,6 +476,7 @@ static void k7d_crtc_disable(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	struct k7c_io io = k7d_io(k);
 
 	dev_info(k->dev, "kk: drm: KAPAMA: panel gucu, CRG DSI reset, LDI kapat (DSS gucu acik kalir)\n");
+	drm_crtc_vblank_off(crtc);
 	k7c_panel_guc_kapat(&io);
 	k7d_yaz(k, K7C_CRG, K7C_PERRSTEN3, K7C_PRST_DSI0);
 	k7c_ldi_en(&io, 0);
@@ -339,8 +499,12 @@ static void k7d_crtc_flush(struct drm_crtc *crtc, struct drm_atomic_state *st)
 		k->ldi_acik = true;
 	}
 	if (crtc->state->event) {
+		/* G90: olay bir sonraki vblank'te (gölge yazmaçlar kare başında alınır); vblank yoksa hemen */
 		spin_lock_irq(&crtc->dev->event_lock);
-		drm_crtc_send_vblank_event(crtc, crtc->state->event);	/* vblank kesmesi yok (E2-3: sayaçsız) */
+		if (crtc->state->active && drm_crtc_vblank_get(crtc) == 0)
+			drm_crtc_arm_vblank_event(crtc, crtc->state->event);
+		else
+			drm_crtc_send_vblank_event(crtc, crtc->state->event);
 		crtc->state->event = NULL;
 		spin_unlock_irq(&crtc->dev->event_lock);
 	}
@@ -381,6 +545,8 @@ static const struct drm_crtc_funcs k7d_crtc_funcs = {
 	.page_flip = drm_atomic_helper_page_flip,
 	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+	.enable_vblank = k7d_vbl_ac,
+	.disable_vblank = k7d_vbl_kapa,
 };
 
 /* ---------------- primary plane (D2 / RCH6): XRGB8888 ya da RGB565, tam ekran ---------------- */
@@ -398,9 +564,12 @@ static int k7d_plane_check(struct drm_plane *p, struct drm_atomic_state *st)
 	r = drm_atomic_helper_check_plane_state(ns, cs, DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING, false, false);
 	if (r || !ns->visible)
 		return r;
+	/* D2 yalnız tam ekran; satır aralığı 16 baytın katı (D2_STRIDE0 16 B birimli), G90: 64 B hizalı tamponlar
+	 * (Panfrost dış düzen hizası) için genişlik*cpp'den en çok 256 B fazla */
 	if (ns->fb->width != k7c_boe.hact || ns->fb->height != k7c_boe.vact || ns->crtc_x || ns->crtc_y ||
-	    ns->fb->pitches[0] != k7c_boe.hact * ns->fb->format->cpp[0])
-		return -EINVAL;	/* D2 yalnız tam ekran, sıkı satır aralığı */
+	    ns->fb->offsets[0] || ns->fb->pitches[0] % 16 || ns->fb->pitches[0] < k7c_boe.hact * ns->fb->format->cpp[0] ||
+	    ns->fb->pitches[0] > k7c_boe.hact * ns->fb->format->cpp[0] + 256)
+		return -EINVAL;
 	return 0;
 }
 
@@ -456,6 +625,7 @@ static void k7d_commit_tail(struct drm_atomic_state *st)
 	drm_atomic_helper_commit_modeset_enables(dev, st);
 	drm_atomic_helper_commit_planes(dev, st, DRM_PLANE_COMMIT_ACTIVE_ONLY);
 	drm_atomic_helper_commit_hw_done(st);
+	drm_atomic_helper_wait_for_flip_done(dev, st);	/* G90: eski tampon taranırken bırakılmaz */
 	drm_atomic_helper_cleanup_planes(dev, st);
 }
 
@@ -469,11 +639,21 @@ static const struct drm_mode_config_funcs k7d_mc_funcs = {
 
 DEFINE_DRM_GEM_DMA_FOPS(k7d_fops);
 
+/* G90: dumb tamponların satır aralığı 64 B hizalı (Mesa kmsro -> Panfrost dış düzen içe aktarımı) */
+static int k7d_dumb_create(struct drm_file *f, struct drm_device *d, struct drm_mode_create_dumb *a)
+{
+	a->pitch = ALIGN(DIV_ROUND_UP(a->width * a->bpp, 8), 64);
+	return drm_gem_dma_dumb_create_internal(f, d, a);
+}
+
+/* G90: ad "kirin": Mesa'nın kmsro listesinde (kirin_dri.so) -> GBM/EGL, çizimi Panfrost'a (renderD128) verir,
+ * tarama tamponunu bu sürücüden dumb olarak alır (PRIME). Ana hattın drivers/gpu/drm/hisilicon/kirin sürücüsü
+ * (Kirin 960/970) bu imajda derlenmez; ad çakışması yok. Platform sürücü adı (sysfs yolu) değişmez: kirin710-drm. */
 static const struct drm_driver k7d_drv = {
 	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
-	DRM_GEM_DMA_DRIVER_OPS,
+	DRM_GEM_DMA_DRIVER_OPS_WITH_DUMB_CREATE(k7d_dumb_create),
 	.fops = &k7d_fops,
-	.name = "kirin710",
+	.name = "kirin",
 	.desc = "Kirin 710 DSS",
 	.major = 1,
 	.minor = 0,
@@ -556,6 +736,11 @@ static int k7d_uyandir(struct k7d *k)
 
 	if (!k->askida)
 		return 0;
+	if (k->uyanma) {	/* G90: DPMS açışında uyanma parlaklığı (panel enable -> backlight_enable bu değeri yazar) */
+		mutex_lock(&k->bl->ops_lock);
+		k->bl->props.brightness = k->uyanma;
+		mutex_unlock(&k->bl->ops_lock);
+	}
 	WRITE_ONCE(k->izin, true);
 	r = drm_atomic_helper_resume(&k->drm, k->askida);
 	WRITE_ONCE(k->izin, false);
@@ -634,6 +819,95 @@ static ssize_t desen_store(struct device *dev, struct device_attribute *a, const
 }
 static DEVICE_ATTR_WO(desen);
 
+/* G90: uyanma_parlaklik: DPMS açışında uygulanan seviye (0..7020; kod tavanı k7c_bl_kod'da). 0 = son seviye kalır. */
+static ssize_t uyanma_parlaklik_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", ((struct k7d *)dev_get_drvdata(dev))->uyanma);
+}
+
+static ssize_t uyanma_parlaklik_store(struct device *dev, struct device_attribute *a, const char *buf, size_t n)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+	uint v;
+
+	if (kstrtouint(buf, 10, &v) || v > K7C_BL_PANEL_AZAMI)
+		return -EINVAL;
+	k->uyanma = v;
+	dev_info(dev, "kk: drm: uyanma parlakligi seviye %u -> kod %u\n", v, k7c_bl_kod(v, k->bl_dogrusal));
+	return n;
+}
+static DEVICE_ATTR_RW(uyanma_parlaklik);
+
+/* G90: kare_al <- 1: D2'nin taradığı çerçeve tamponunun (birincil plane fb) RAM kopyası alınır; kare (bin) okunur.
+ * Yalnız bellek okuması (yazmaç yazması yok). dumb/fbdev tamponları WC eşlemeli: CPU okuması DSS'in gördüğü DRAM'dır. */
+static ssize_t kare_al_store(struct device *dev, struct device_attribute *a, const char *buf, size_t n)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+	struct drm_framebuffer *fb = NULL;
+	struct drm_gem_dma_object *g;
+	size_t boy;
+	void *yeni;
+	int r = 0;
+
+	if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "0"))
+		return -EINVAL;
+	mutex_lock(&k->kare_kilit);
+	if (sysfs_streq(buf, "0"))
+		goto bosalt;
+	drm_modeset_lock(&k->plane.mutex, NULL);
+	fb = k->plane.state ? k->plane.state->fb : NULL;
+	if (fb)
+		drm_framebuffer_get(fb);
+	drm_modeset_unlock(&k->plane.mutex);
+	if (!fb) {
+		r = -ENODEV;
+		goto son;
+	}
+	g = drm_fb_dma_get_gem_obj(fb, 0);
+	boy = (size_t)fb->pitches[0] * fb->height;
+	if (!g || !g->vaddr || boy > g->base.size) {
+		r = -ENODEV;
+		goto son;
+	}
+	yeni = kvmalloc(boy, GFP_KERNEL);
+	if (!yeni) {
+		r = -ENOMEM;
+		goto son;
+	}
+	memcpy(yeni, g->vaddr, boy);
+	kvfree(k->kare);
+	k->kare = yeni;
+	k->kare_boy = boy;
+	dev_info(dev, "kk: drm: KARE: %ux%u %p4cc satir %u adres 0x%llx (%zu bayt)\n", fb->width, fb->height,
+		 &fb->format->format, fb->pitches[0], (u64)g->dma_addr, boy);
+	goto son;
+bosalt:
+	kvfree(k->kare);
+	k->kare = NULL;
+	k->kare_boy = 0;
+son:
+	if (fb)
+		drm_framebuffer_put(fb);
+	mutex_unlock(&k->kare_kilit);
+	return r ? r : n;
+}
+static DEVICE_ATTR_WO(kare_al);
+
+static ssize_t kare_read(struct file *f, struct kobject *ko, struct bin_attribute *a, char *buf, loff_t of, size_t n)
+{
+	struct k7d *k = dev_get_drvdata(kobj_to_dev(ko));
+	ssize_t r = 0;
+
+	mutex_lock(&k->kare_kilit);
+	if (k->kare && of < k->kare_boy) {
+		r = min_t(size_t, n, k->kare_boy - of);
+		memcpy(buf, (u8 *)k->kare + of, r);
+	}
+	mutex_unlock(&k->kare_kilit);
+	return r;
+}
+static BIN_ATTR(kare, 0400, kare_read, NULL, 0);
+
 /* durum: yalnız okuma. DSI INT_ST0/1 okununca silinir: "son okumadan beri" (4.9 da hata logunda okur). */
 static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *buf)
 {
@@ -651,9 +925,23 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 }
 static DEVICE_ATTR_RO(durum);
 
+/* G90: vblank durumu (yalnız sayaçlar; yazmaç okuması yok) */
+static ssize_t vblank_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "kip=%u acik=%d irq=%d vbl=%llu kesme=%llu bos=%llu firtina=%d sayac=%llu\n", READ_ONCE(k->vkip),
+			  READ_ONCE(k->vbl_acik), k->irq, k->n_vbl, k->n_kesme, k->n_kesme_bos, k->firtina,
+			  drm_crtc_vblank_count(&k->crtc));
+}
+static DEVICE_ATTR_RO(vblank);
+
 static struct attribute *k7d_attrs[] = { &dev_attr_kur.attr, &dev_attr_dpms.attr, &dev_attr_desen.attr,
-					 &dev_attr_durum.attr, NULL };
-ATTRIBUTE_GROUPS(k7d);
+					 &dev_attr_durum.attr, &dev_attr_uyanma_parlaklik.attr, &dev_attr_kare_al.attr,
+					 &dev_attr_vblank.attr, NULL };
+static struct bin_attribute *k7d_bin_attrs[] = { &bin_attr_kare, NULL };
+static const struct attribute_group k7d_group = { .attrs = k7d_attrs, .bin_attrs = k7d_bin_attrs };
+__ATTRIBUTE_GROUPS(k7d);
 
 /* ---------------- sahte kip (QEMU kuru koşusu) başlangıç değerleri = cihaz okumaları (G84-G86) ---------------- */
 static void k7d_sahte_tohum(struct k7d *k)
@@ -736,6 +1024,11 @@ static int k7d_probe(struct platform_device *pdev)
 	k->dev = dev;
 	mutex_init(&k->yaz_kilit);
 	mutex_init(&k->tetik_kilit);
+	mutex_init(&k->kare_kilit);
+	INIT_WORK(&k->vbl_is, k7d_vbl_is_fn);
+	hrtimer_init(&k->vbl_zaman, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	k->vbl_zaman.function = k7d_vbl_zaman;
+	k->uyanma = K7C_BL_UYANMA;
 	platform_set_drvdata(pdev, k);
 	r = k7d_kaynak(pdev, k);
 	if (r)
@@ -751,6 +1044,10 @@ static int k7d_probe(struct platform_device *pdev)
 	r = of_reserved_mem_device_init(dev);
 	if (r)
 		return dev_err_probe(dev, r, "kk: drm: havuz baglanamadi\n");
+	/* G90: DSS adresleri 32 bit (D2_ADDR0); havuz (CMA, 4 GB altı) dışına düşen ayırma da 32 bit kalır */
+	r = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (r)
+		return dev_err_probe(dev, r, "kk: drm: 32 bit DMA maskesi\n");
 
 	/* arka ışık kipi: LM36274 0x02 bit3 (1 doğrusal; önyükleyici 0x68). Yalnız okuma; 0x02 YAZILMAZ (E2-4). */
 	r = k7d_oku(k, K7C_LM, 0x02);
@@ -799,7 +1096,37 @@ static int k7d_probe(struct platform_device *pdev)
 	if (r)
 		goto dsi;
 	drm_mode_config_reset(&k->drm);
+	/* G90: vblank (1 CRTC). Kaynak: LDI vsync kesmesi; sahte kipte ya da kesme yoksa hrtimer benzetimi */
+	r = drm_vblank_init(&k->drm, 1);
+	if (r)
+		goto bind;
+	k->vbl_periyot = ns_to_ktime(div_u64((u64)k7p_mod.htotal * k7p_mod.vtotal * 1000000ull, k7p_mod.clock));
+	if (k->sahte_kip && vblank_kip == 1) {
+		/* kuru koşu: maske dizisinin yazma izi (ilk, aç, kapa) sahte yazmaç dosyasında; sonra benzetim */
+		r = k7d_kesme_maske(k, K7D_KESME_ILK);
+		r |= k7d_kesme_maske(k, K7D_KESME_AC);
+		r |= k7d_kesme_maske(k, K7D_KESME_KAPA);
+		dev_info(dev, "kk: drm: SAHTE vblank maske dizisi: %d\n", r);
+	}
+	k->vkip = (vblank_kip == 1 && !k->sahte_kip) ? 1 : 2;
+	k->irq = k->vkip == 1 ? platform_get_irq_optional(pdev, 0) : -ENXIO;
+	if (k->vkip == 1 && k->irq > 0) {
+		/* önce bütün kaynakları maskele (4.9 dpe_interrupt_mask), sonra hattı iste */
+		r = k7d_kesme_maske(k, K7D_KESME_ILK);
+		if (!r)
+			r = devm_request_threaded_irq(dev, k->irq, NULL, k7d_kesme, IRQF_ONESHOT, "kirin710-ldi", k);
+		if (r) {
+			dev_warn(dev, "kk: drm: LDI kesmesi alinamadi (%d) -> hrtimer benzetimi\n", r);
+			k->vkip = 2;
+		}
+	} else {
+		k->vkip = 2;
+	}
+	dev_info(dev, "kk: drm: vblank kaynagi %s (irq %d, kare %lld us)\n", k->vkip == 1 ? "LDI vsync kesmesi" :
+		 "hrtimer benzetimi", k->irq, ktime_to_us(k->vbl_periyot));
 	k7d_devral(k);
+	if (k->devralindi)
+		drm_crtc_vblank_on(&k->crtc);
 	if (!k->sahte_kip)
 		drm_aperture_remove_framebuffers(&k7d_drv);	/* simplefb devri */
 	WRITE_ONCE(k7d_tek, k);
@@ -824,6 +1151,12 @@ static void k7d_remove(struct platform_device *pdev)
 
 	drm_dev_unregister(&k->drm);
 	drm_atomic_helper_shutdown(&k->drm);
+	WRITE_ONCE(k->vbl_acik, false);
+	hrtimer_cancel(&k->vbl_zaman);
+	cancel_work_sync(&k->vbl_is);
+	if (k->vkip == 1 && k->irq > 0)
+		k7d_kesme_maske(k, K7D_KESME_KAPA);
+	kvfree(k->kare);
 	dw_mipi_dsi_unbind(k->dsi);
 	dw_mipi_dsi_remove(k->dsi);
 	of_reserved_mem_device_release(&pdev->dev);

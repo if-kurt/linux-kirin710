@@ -496,6 +496,25 @@ static inline int k7c_bl_yaz(const struct k7c_io *io, u32 kod)
 	return r;
 }
 
+/* ---------------- G90: vblank kesmesi (4.9 dss_pdp_isr / dpe_interrupt_*; work/g90/vblank-arastirma.md) ----------
+ * Hat: DT pdp = SPI 245 (level-high). Zincir: LDI0 CPU_ITF_INTS/MSK (0x7D248/0x7D24C) -> GLB CPU_PDP_INTS/MSK
+ * (0x12224/0x12228) bit 16 ITF0. Yalnız 4.9'un yazdığı dört yazmaç; değerler 4.9 açılış maskelerinin ALT KÜMESİ:
+ * 4.9 LDI 0xFFFFFE6D (VSYNC, FRM_END, VACTIVE0_START/END) + GLB 0xEFFE7FFF (DPP, ITF0, MMU) açar; burada yalnız
+ * LDI VSYNC (b4) + GLB ITF0 (b16). Kapatma = hepsi maskeli (4.9 dpe_interrupt_mask ~0). INTS W1C: yalnız VSYNC/ITF0
+ * silinir; UNFLOW (b2) yapışkan kalır (durum göstergesi, maskeli: kesme üretmez). */
+#define K7C_VBL_INTS		0x7d248u
+#define K7C_VBL_MSK		0x7d24cu
+#define K7C_VBL_GLB_INTS	0x12224u
+#define K7C_VBL_GLB_MSK		0x12228u
+#define K7C_VBL_VSYNC		(1u << 4)
+#define K7C_VBL_BITLER		K7C_VBL_VSYNC
+#define K7C_VBL_GLB_ITF0	(1u << 16)
+#define K7C_VBL_MSK_ACIK	(~K7C_VBL_VSYNC)		/* 0xffffffef */
+#define K7C_VBL_GLB_MSK_ACIK	(~K7C_VBL_GLB_ITF0)		/* 0xfffeffff */
+#define K7C_VBL_MSK_KAPALI	0xffffffffu
+#define K7C_VBL_FIRTINA		200u	/* 1 sn'de en çok (beklenen ~60) */
+#define K7C_BL_UYANMA		10u	/* G90 varsayılan uyanma seviyesi: kod 75 (G88 ölçümü: "rahat okunuyor") */
+
 /* ---------------- BEYAZ LİSTE (tek yazma işlevi bunu çağırır) ---------------- */
 static inline int k7c_dss_izinli(u32 of, u32 val)
 {
@@ -527,8 +546,16 @@ static inline int k7c_dss_izinli(u32 of, u32 val)
 		return val == 0x10d || val == 0x86;
 	case K7_D2_CTRL:
 		return val == 0x28 || val == 0x00;
-	case K7_D2_STRIDE0:
-		return val == 0x10e || val == 0x87;
+	case K7_D2_STRIDE0:	/* G90: tam ekran satırı + en çok 256 B (16 birim) dolgu (64 B hizalı dumb) */
+		return (val >= 0x10e && val <= 0x10e + 16) || (val >= 0x87 && val <= 0x87 + 16);
+	case K7C_VBL_INTS:
+		return val == K7C_VBL_VSYNC;
+	case K7C_VBL_GLB_INTS:
+		return val == K7C_VBL_GLB_ITF0;
+	case K7C_VBL_MSK:
+		return val == K7C_VBL_MSK_ACIK || val == K7C_VBL_MSK_KAPALI;
+	case K7C_VBL_GLB_MSK:
+		return val == K7C_VBL_GLB_MSK_ACIK || val == K7C_VBL_MSK_KAPALI;
 	case 0x50104u:		/* DFC_PIX_IN_NUM */
 		return val <= 1;
 	case K7_D2_DFC_FMT:

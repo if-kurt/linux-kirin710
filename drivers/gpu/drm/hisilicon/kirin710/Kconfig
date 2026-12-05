@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config DRM_KIRIN710_KK
+	bool "Kirin 710 DSS takeover (Kara Kutu E2-2)"
+	depends on DRM && OF && ARM64
+	select DRM_KMS_HELPER
+	help
+	  Takes over the display pipeline left running by the bootloader on
+	  Kirin 710 (RCH D2 -> OV0 -> CTL0 -> LDI0 -> DSI0) without a mode set.
+	  The only hardware write is the D2 scanout address flip (with the
+	  vendor mutex/flush sequence), triggered by hand through sysfs.

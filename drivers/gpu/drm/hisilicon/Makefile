@@ -5,3 +5,4 @@
 
 obj-$(CONFIG_DRM_HISI_HIBMC) += hibmc/
 obj-$(CONFIG_DRM_HISI_KIRIN) += kirin/
+obj-$(CONFIG_DRM_KIRIN710_KK) += kirin710/

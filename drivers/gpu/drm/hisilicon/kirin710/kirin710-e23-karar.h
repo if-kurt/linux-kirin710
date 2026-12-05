@@ -523,6 +523,19 @@ static inline int k7c_vbl_msk_tuttu(u32 okunan, u32 yazilan, u32 genis)
 #define K7C_VBL_FIRTINA		200u	/* 1 sn'de en çok (beklenen ~60) */
 #define K7C_BL_UYANMA		10u	/* G90 varsayılan uyanma seviyesi: kod 75 (G88 ölçümü: "rahat okunuyor") */
 
+/* ---------------- G91: çevirme olayı yalnız donanım yeni adresi aldığında (G90 kararı) ----------------
+ * Her vblank'te etkin D2 DATA_ADDR0 (okuma = etkin değer, G86) bekleyen tamponun adresiyle karşılaştırılır:
+ * eşitse olay verilir; değilse sonraki vblank'e ertelenir (sayılır). K7C_CEVIRME_SINIR erteleme sonra olay yine
+ * verilir ("zorla", sayılır; commit sonsuza dek beklemesin) — gösterge: zorla > 0 incelenir. */
+enum { K7C_CEVIR_GONDER, K7C_CEVIR_ERTELE, K7C_CEVIR_ZORLA };
+#define K7C_CEVIRME_SINIR	8u	/* ~133 ms */
+static inline int k7c_cevirme_karar(u32 etkin, u32 bekleyen, u32 erteleme)
+{
+	if (etkin == bekleyen)
+		return K7C_CEVIR_GONDER;
+	return erteleme + 1 >= K7C_CEVIRME_SINIR ? K7C_CEVIR_ZORLA : K7C_CEVIR_ERTELE;
+}
+
 /* ---------------- BEYAZ LİSTE (tek yazma işlevi bunu çağırır) ---------------- */
 static inline int k7c_dss_izinli(u32 of, u32 val)
 {

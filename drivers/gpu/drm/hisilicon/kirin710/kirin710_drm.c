@@ -74,6 +74,11 @@ module_param(birebir49, bool, 0644);
 static uint vblank_kip = 1;
 module_param(vblank_kip, uint, 0444);
 MODULE_PARM_DESC(vblank_kip, "vblank source: 1 LDI vsync interrupt (falls back to 2), 2 hrtimer emulation");
+/* G91: sahte kipte D2_ADDR0'ın gecikmeli etkinleşmesi (gölge -> etkin, N vblank sonra); yalnız kuru koşu */
+static uint sahte_latch = 1;
+module_param(sahte_latch, uint, 0444);
+MODULE_PARM_DESC(sahte_latch, "dry run only: vblanks until a written D2 address becomes effective (1..4)");
+
 MODULE_PARM_DESC(birebir49, "translate DW host constants to the vendor 4.9 values (F1-F9)");
 
 #define K7D_DSS_BOY	0x81000
@@ -114,6 +119,12 @@ struct k7d {
 	unsigned long firtina_jiffies;
 	uint firtina_say;
 	bool firtina;
+	/* G91: bekleyen çevirme olayı (event_lock altında) */
+	struct drm_pending_vblank_event *bekleyen;
+	u32 bekleyen_adr, son_adr;
+	u32 bek_erteleme;
+	u64 n_olay, n_erteleme, n_zorla;
+	u32 sahte_golge, sahte_golge_n;
 	/* G90: uyanma parlaklığı (DPMS açışında uygulanır; /var/lib/kk-kok/ekran-parlaklik -> bekçi yazar) */
 	uint uyanma;
 	/* G90: ekran görüntüsü (taranan tamponun RAM kopyası; yalnız okuma) */
@@ -175,7 +186,12 @@ static noinline int k7d_yaz(void *ctx, int h, u32 of, u32 val)
 			val &= K7C_VBL_MSK_GENIS;
 		else if (h == K7C_DSS && of == K7C_VBL_GLB_MSK)
 			val &= K7C_VBL_GLB_MSK_GENIS;
-		k->sahte[h][h >= K7C_LM ? of : of / 4] = val;
+		if (h == K7C_DSS && of == K7_D2_ADDR0 && sahte_latch) {	/* G91: gölge; vblank'te etkinleşir */
+			k->sahte_golge = val;
+			k->sahte_golge_n = min_t(uint, sahte_latch, 4);
+		} else {
+			k->sahte[h][h >= K7C_LM ? of : of / 4] = val;
+		}
 		if (h == K7C_DSS && of == K7C_RSTZ)	/* sahte PHY: kilit + ULPS değil + 4 veri şeridi durağan (LP-11) */
 			k->sahte[h][(K7C_DSI + 0xb0) / 4] = (val & 1) ? (0x1529 | K7C_PHY_DURAGAN4) : 0;
 	} else {
@@ -321,10 +337,50 @@ static int k7d_bl_update(struct backlight_device *bd)
 static const struct backlight_ops k7d_bl_ops = { .update_status = k7d_bl_update, .options = BL_CORE_SUSPENDRESUME };
 
 /* ---------------- G90: vblank (LDI vsync kesmesi; yedek hrtimer benzetimi) ---------------- */
+static void k7d_sahte_latch(struct k7d *k)
+{
+	if (k->sahte_kip && k->sahte_golge_n && --k->sahte_golge_n == 0)
+		k->sahte[K7C_DSS][K7_D2_ADDR0 / 4] = k->sahte_golge;
+}
+
+/* bekleyen olayı gönder (event_lock altında çağrılır); vblank referansı çağıran bırakır */
+static bool k7d_olay_gonder(struct k7d *k, bool zorla)
+{
+	if (!k->bekleyen)
+		return false;
+	drm_crtc_send_vblank_event(&k->crtc, k->bekleyen);
+	k->bekleyen = NULL;
+	k->n_olay++;
+	if (zorla)
+		k->n_zorla++;
+	return true;
+}
+
 static void k7d_vbl_olay(struct k7d *k)
 {
+	unsigned long fl;
+	bool put = false;
+
 	k->n_vbl++;
+	k7d_sahte_latch(k);
 	drm_crtc_handle_vblank(&k->crtc);
+	spin_lock_irqsave(&k->drm.event_lock, fl);
+	if (k->bekleyen) {
+		switch (k7c_cevirme_karar(k7d_oku(k, K7C_DSS, K7_D2_ADDR0), k->bekleyen_adr, k->bek_erteleme)) {
+		case K7C_CEVIR_GONDER:
+			put = k7d_olay_gonder(k, false);
+			break;
+		case K7C_CEVIR_ZORLA:
+			put = k7d_olay_gonder(k, true);
+			break;
+		default:
+			k->bek_erteleme++;
+			k->n_erteleme++;
+		}
+	}
+	spin_unlock_irqrestore(&k->drm.event_lock, fl);
+	if (put)
+		drm_crtc_vblank_put(&k->crtc);
 }
 
 static enum hrtimer_restart k7d_vbl_zaman(struct hrtimer *t)
@@ -481,6 +537,15 @@ static void k7d_crtc_disable(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	struct k7c_io io = k7d_io(k);
 
 	dev_info(k->dev, "kk: drm: KAPAMA: panel gucu, CRG DSI reset, LDI kapat (DSS gucu acik kalir)\n");
+	{	/* G91: bekleyen çevirme olayı varsa kapanmadan gönder (sayılır: zorla) */
+		bool put;
+
+		spin_lock_irq(&crtc->dev->event_lock);
+		put = k7d_olay_gonder(k, true);
+		spin_unlock_irq(&crtc->dev->event_lock);
+		if (put)
+			drm_crtc_vblank_put(crtc);
+	}
 	drm_crtc_vblank_off(crtc);
 	k7c_panel_guc_kapat(&io);
 	k7d_yaz(k, K7C_CRG, K7C_PERRSTEN3, K7C_PRST_DSI0);
@@ -505,13 +570,22 @@ static void k7d_crtc_flush(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	}
 	if (crtc->state->event) {
 		/* G90: olay bir sonraki vblank'te (gölge yazmaçlar kare başında alınır); vblank yoksa hemen */
+		/* G91: olay yalnız donanım yeni adresi aldığında (k7d_vbl_olay) */
+		bool put = false;
+
 		spin_lock_irq(&crtc->dev->event_lock);
-		if (crtc->state->active && drm_crtc_vblank_get(crtc) == 0)
-			drm_crtc_arm_vblank_event(crtc, crtc->state->event);
-		else
+		if (crtc->state->active && drm_crtc_vblank_get(crtc) == 0) {
+			put = k7d_olay_gonder(k, true);	/* olmamalı: önceki çevirme bitmeden yenisi */
+			k->bekleyen = crtc->state->event;
+			k->bekleyen_adr = k->son_adr;
+			k->bek_erteleme = 0;
+		} else {
 			drm_crtc_send_vblank_event(crtc, crtc->state->event);
+		}
 		crtc->state->event = NULL;
 		spin_unlock_irq(&crtc->dev->event_lock);
+		if (put)
+			drm_crtc_vblank_put(crtc);
 	}
 }
 
@@ -599,6 +673,7 @@ static void k7d_plane_update(struct drm_plane *p, struct drm_atomic_state *st)
 	k7d_yaz(k, K7C_DSS, 0x50008u, b565 ? 0x86 : 0x10d);
 	k7d_yaz(k, K7C_DSS, K7_D2_CTRL, b565 ? 0x00 : 0x28);
 	k7d_yaz(k, K7C_DSS, K7_D2_ADDR0, (u32)a);
+	k->son_adr = (u32)a;
 	k7d_yaz(k, K7C_DSS, K7_D2_STRIDE0, ns->fb->pitches[0] / 16);
 	k7d_yaz(k, K7C_DSS, 0x50104u, b565 ? 1 : 0);
 	k7d_yaz(k, K7C_DSS, K7_D2_DFC_FMT, b565 ? 0x0 : 0xc);
@@ -696,6 +771,7 @@ static void k7d_devral(struct k7d *k)
 	conn->state->best_encoder = &k->enc;
 	k->devralindi = true;
 	k->ldi_acik = true;
+	k->son_adr = k7d_oku(k, K7C_DSS, K7_D2_ADDR0);	/* G91: önyükleyicinin taradığı adres (etkin) */
 	/* G89: panel önyükleyicide açık — drm_panel durumu da "hazır + açık" olsun; yoksa ilk DPMS kapatmada
 	 * panel disable (arka ışık 0 + DCS 0x28/0x10) atlanır ve arka ışık yanık kalır. */
 	{
@@ -918,7 +994,7 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 {
 	struct k7d *k = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "devralindi=%d askida=%d birebir49=%d PHY_STATUS=0x%04x PWR_UP=%u MODE_CFG=%u LPCLK=%u VID_MODE=0x%x LDI_CTRL=0x%x LDI_INTS=0x%08x(unflow %u) CTL0_STATUS=0x%x D2_ADDR0=0x%08x DSI_INT_ST0=0x%x INT_ST1=0x%x LM04=0x%x LM05=0x%x yazma=%u red=%u\n",
+	return sysfs_emit(buf, "devralindi=%d askida=%d birebir49=%d PHY_STATUS=0x%04x PWR_UP=%u MODE_CFG=%u LPCLK=%u VID_MODE=0x%x LDI_CTRL=0x%x LDI_INTS=0x%08x(unflow %u) CTL0_STATUS=0x%x D2_ADDR0=0x%08x DSI_INT_ST0=0x%x INT_ST1=0x%x LM04=0x%x LM05=0x%x yazma=%u red=%u olay=%llu erteleme=%llu zorla=%llu\n",
 			  k->devralindi, !!k->askida, birebir49, k7d_oku(k, K7C_DSS, K7C_PHY_ST),
 			  k7d_oku(k, K7C_DSS, K7C_DSI + 0x04), k7d_oku(k, K7C_DSS, K7C_DSI + 0x34),
 			  k7d_oku(k, K7C_DSS, K7C_DSI + 0x94), k7d_oku(k, K7C_DSS, K7C_DSI + 0x38),
@@ -926,7 +1002,7 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 			  !!(k7d_oku(k, K7C_DSS, K7_LDI0_INTS) & K7_BIT_UNFLOW), k7d_oku(k, K7C_DSS, K7_CTL0_STATUS),
 			  k7d_oku(k, K7C_DSS, K7_D2_ADDR0), k7d_oku(k, K7C_DSS, K7C_DSI + 0xbc),
 			  k7d_oku(k, K7C_DSS, K7C_DSI + 0xc0), k7d_oku(k, K7C_LM, 0x04), k7d_oku(k, K7C_LM, 0x05),
-			  k->n_iz, k->n_red);
+			  k->n_iz, k->n_red, k->n_olay, k->n_erteleme, k->n_zorla);
 }
 static DEVICE_ATTR_RO(durum);
 
@@ -935,9 +1011,9 @@ static ssize_t vblank_show(struct device *dev, struct device_attribute *a, char 
 {
 	struct k7d *k = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "kip=%u acik=%d irq=%d vbl=%llu kesme=%llu bos=%llu firtina=%d sayac=%llu\n", READ_ONCE(k->vkip),
-			  READ_ONCE(k->vbl_acik), k->irq, k->n_vbl, k->n_kesme, k->n_kesme_bos, k->firtina,
-			  drm_crtc_vblank_count(&k->crtc));
+	return sysfs_emit(buf, "kip=%u acik=%d irq=%d vbl=%llu kesme=%llu bos=%llu firtina=%d sayac=%llu olay=%llu erteleme=%llu zorla=%llu\n",
+			  READ_ONCE(k->vkip), READ_ONCE(k->vbl_acik), k->irq, k->n_vbl, k->n_kesme, k->n_kesme_bos, k->firtina,
+			  drm_crtc_vblank_count(&k->crtc), k->n_olay, k->n_erteleme, k->n_zorla);
 }
 static DEVICE_ATTR_RO(vblank);
 

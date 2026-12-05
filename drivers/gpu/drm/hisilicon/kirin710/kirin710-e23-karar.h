@@ -512,6 +512,14 @@ static inline int k7c_bl_yaz(const struct k7c_io *io, u32 kod)
 #define K7C_VBL_MSK_ACIK	(~K7C_VBL_VSYNC)		/* 0xffffffef */
 #define K7C_VBL_GLB_MSK_ACIK	(~K7C_VBL_GLB_ITF0)		/* 0xfffeffff */
 #define K7C_VBL_MSK_KAPALI	0xffffffffu
+/* G90 cihaz (W15 ilk açılış): MSK yazmaçlarının uygulanmış genişliği: ~0 yazınca LDI 0x00007fff, GLB 0x7fffffff okunur
+ * (önyükleyici değerleri de aynı = hepsi maskeli). Geri okuma bu bitler üzerinde karşılaştırılır; dışındakiler 0 okunmalı. */
+#define K7C_VBL_MSK_GENIS	0x00007fffu
+#define K7C_VBL_GLB_MSK_GENIS	0x7fffffffu
+static inline int k7c_vbl_msk_tuttu(u32 okunan, u32 yazilan, u32 genis)
+{
+	return (okunan & ~genis) == 0 && (okunan & genis) == (yazilan & genis);
+}
 #define K7C_VBL_FIRTINA		200u	/* 1 sn'de en çok (beklenen ~60) */
 #define K7C_BL_UYANMA		10u	/* G90 varsayılan uyanma seviyesi: kod 75 (G88 ölçümü: "rahat okunuyor") */
 

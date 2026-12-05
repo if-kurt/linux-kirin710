@@ -171,6 +171,10 @@ static noinline int k7d_yaz(void *ctx, int h, u32 of, u32 val)
 	if (iz)
 		dev_info(k->dev, "kk: iz %05u %s %05x %08x\n", k->n_iz, k7c_hedef_ad[h], of, val);
 	if (k->sahte_kip) {
+		if (h == K7C_DSS && of == K7C_VBL_MSK)	/* G90: cihazdaki uygulanmış genişlik */
+			val &= K7C_VBL_MSK_GENIS;
+		else if (h == K7C_DSS && of == K7C_VBL_GLB_MSK)
+			val &= K7C_VBL_GLB_MSK_GENIS;
 		k->sahte[h][h >= K7C_LM ? of : of / 4] = val;
 		if (h == K7C_DSS && of == K7C_RSTZ)	/* sahte PHY: kilit + ULPS değil + 4 veri şeridi durağan (LP-11) */
 			k->sahte[h][(K7C_DSI + 0xb0) / 4] = (val & 1) ? (0x1529 | K7C_PHY_DURAGAN4) : 0;
@@ -365,7 +369,8 @@ static int k7d_kesme_maske(struct k7d *k, int ne)
 		r |= k7d_yaz(k, K7C_DSS, K7C_VBL_GLB_MSK, gm);
 	g1 = k7d_oku(k, K7C_DSS, K7C_VBL_MSK);
 	g2 = k7d_oku(k, K7C_DSS, K7C_VBL_GLB_MSK);
-	if (r || g1 != lm || (ne != K7D_KESME_KAPA && g2 != gm)) {
+	if (r || !k7c_vbl_msk_tuttu(g1, lm, K7C_VBL_MSK_GENIS) ||
+	    (ne != K7D_KESME_KAPA && !k7c_vbl_msk_tuttu(g2, gm, K7C_VBL_GLB_MSK_GENIS))) {
 		dev_err(k->dev, "kk: drm: vblank maske %d: rc %d, geri okuma LDI 0x%08x (beklenen 0x%08x) GLB 0x%08x (0x%08x) TUTMADI\n",
 			ne, r, g1, lm, g2, gm);
 		return r ? r : -EIO;
@@ -955,6 +960,9 @@ static void k7d_sahte_tohum(struct k7d *k)
 	d[(K7C_DSI + 0x00) / 4] = 0x3133312a;
 	d[K7_CTL0_EN / 4] = 1;
 	d[K7_D2_ADDR0 / 4] = K7_FB_ADRES;
+	d[K7C_VBL_MSK / 4] = 0x00007fff;	/* G90 cihaz okuması (önyükleyici) */
+	d[K7C_VBL_GLB_MSK / 4] = 0x7fffffff;
+	d[K7C_VBL_INTS / 4] = 0x000041fb;
 	k->sahte[K7C_GPIO4][K7C_GPIODIR / 4] = 0xc9;
 	k->sahte[K7C_GPIO5][K7C_GPIODIR / 4] = 0x31;
 	k->sahte[K7C_LM][0x02] = 0x68;

@@ -19,3 +19,21 @@ config DRM_KIRIN710_KK_DENEY
 	  50/42 Hz vertical front porch). Each experiment waits for a charge
 	  window, measures battery current, reverts automatically and reads
 	  back every register. Also a read-only "gpio" dump of GPIO4/GPIO5.
+
+config DRM_KIRIN710_E23
+	bool "Kirin 710 display driver (Kara Kutu E2-3)"
+	depends on DRM && OF && ARM64 && I2C && COMMON_CLK && !DRM_KIRIN710_KK
+	select DRM_KMS_HELPER
+	select DRM_GEM_DMA_HELPER
+	select DRM_DW_MIPI_DSI
+	select DRM_MIPI_DSI
+	select DRM_PANEL
+	select DRM_PANEL_BRIDGE
+	select BACKLIGHT_CLASS_DEVICE
+	select REGMAP
+	help
+	  Full Kirin 710 display driver: DSS (RCH6/D2 -> OV0 -> CTL0 -> LDI0),
+	  the Synopsys DW MIPI DSI bridge with Kirin 710 PHY ops, the BOE
+	  NT36682A panel and the LM36274 backlight. Every hardware write goes
+	  through one whitelisted function. The "karakutu,sahte" DT property
+	  replaces the hardware with an in-memory register file (dry run).

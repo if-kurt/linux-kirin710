@@ -1,0 +1,762 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Kara Kutu G87 E2-3: Kirin 710 ekran sürücüsü (DSS v320 + DW MIPI DSI 1.31a + BOE NT36682A + LM36274).
+ * G87 masa + onay paketi (work/g87/E2-3-ONAY-PAKETI.md); G88 cihazda ilk ışık; G89 günlük imaj adayı.
+ *
+ * Hat: RCH6/D2 -> OV0 katman 0 -> CTL0 -> DBUF0 -> LDI0 -> DSI0 (DW köprüsü, platform phy_ops) -> panel.
+ * MCTL/OVL/RCH yapılandırması önyükleyicinin bıraktığı gibi (devralınır); plane yalnız adres/biçim yazar.
+ * Açılışta bir kez kısa sönme (G87 kararı): ilk atomic commit 4.9 açma sırasını baştan koşar.
+ *
+ * Sıra (4.9 dpe_on -> mipi_dsi_on -> overlay_on; kapamada tersi):
+ *   CRTC atomic_enable : DBUF + LDI zamanlaması (init_dbuf/init_ldi), CRG DSI reseti bırak, panel gücü (ldo4, vsp, vsn,
+ *                        reset 1/0/1) — DW'den ÖNCE
+ *   DW pre_enable      : host + PHY (phy_ops.init = 4.9 test kodları), komut kipi
+ *   panel prepare      : ff 10, 0x11, 0x29 (komut kipi, LP)
+ *   DW enable          : video kipi; phy power_on = PHY mask kaldır (4.9 mipi_phy_mask_ctrl(false))
+ *   panel enable       : 100 ms (dis-on margin), sonra arka ışık (drm_panel)
+ *   CRTC atomic_flush  : plane adresi/biçimi (mutex + RCH6 flush), LDI_CTRL b0 <- 1 (single_frame_update)
+ *   kapama             : arka ışık 0 -> panel disable 0x28/0x10 -> DW post_disable -> CRTC atomic_disable: panel
+ *                        gücü kapat, CRG DSI reseti, LDI_CTRL b0 <- 0. DSS güç SMC'si (0xC500FFF0) ÇAĞRILMAZ.
+ *
+ * TEK YAZMA İŞLEVİ: k7d_yaz() — DSS (DW dahil: plat_data io_write kancası), CRG, GPIO4/5 (PL061 maskeli adres),
+ * LM36274 (I2C), PMIC (ldo4). Beyaz liste kirin710-e23-karar.h. "karakutu,sahte" DT özelliğiyle donanım yerine
+ * bellekteki yazmaç dosyası kullanılır (QEMU kuru koşusu; yazma izi dmesg'de "kk: iz").
+ */
+#include <linux/backlight.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/i2c.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
+#include <linux/vmalloc.h>
+
+#include <drm/bridge/dw_mipi_dsi.h>
+#include <drm/drm_aperture.h>
+#include <drm/drm_atomic.h>
+#include <drm/drm_atomic_helper.h>
+#include <drm/drm_crtc.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_fb_dma_helper.h>
+#include <drm/drm_fbdev_dma.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_gem_atomic_helper.h>
+#include <drm/drm_gem_dma_helper.h>
+#include <drm/drm_gem_framebuffer_helper.h>
+#include <drm/drm_mipi_dsi.h>
+#include <drm/drm_modes.h>
+#include <drm/drm_panel.h>
+#include <drm/drm_probe_helper.h>
+#include <drm/drm_simple_kms_helper.h>
+#include <drm/drm_vblank.h>
+#include <video/mipi_display.h>
+
+#include "kirin710-e23-karar.h"
+
+static bool iz = true;
+module_param(iz, bool, 0644);
+MODULE_PARM_DESC(iz, "log every hardware write (kk: iz)");
+
+#define K7D_DSS_BOY	0x81000
+#define K7D_KUCUK	0x1000
+
+struct k7d {
+	struct drm_device drm;
+	struct drm_plane plane;
+	struct drm_crtc crtc;
+	struct drm_encoder enc;
+	struct device *dev;
+	void __iomem *hw[K7C_HEDEF_SAYI];	/* DSS, CRG, GPIO4, GPIO5 MMIO */
+	u32 *sahte[K7C_HEDEF_SAYI];		/* sahte kip yazmaç dosyaları */
+	bool sahte_kip;
+	struct i2c_client *lm;
+	struct regmap *pmic;
+	struct backlight_device *bl;
+	int bl_dogrusal;
+	struct dw_mipi_dsi *dsi;
+	struct dw_mipi_dsi_plat_data pd;
+	bool dsi_bagli;
+	phys_addr_t havuz, havuz_boy;
+	struct mutex yaz_kilit;
+	unsigned int n_iz, n_red;
+	bool ldi_acik;
+};
+
+static const u32 k7d_boy[K7C_HEDEF_SAYI] = { K7D_DSS_BOY, K7D_KUCUK, K7D_KUCUK, K7D_KUCUK, 0x20, 0x100 };
+
+/* ---------------- tek okuma / TEK YAZMA ---------------- */
+static u32 k7d_oku(void *ctx, int h, u32 of)
+{
+	struct k7d *k = ctx;
+	int v;
+
+	if (h < 0 || h >= K7C_HEDEF_SAYI || of + 4 > k7d_boy[h] + (h >= K7C_LM ? 3 : 0))
+		return 0xdeadbeef;
+	if (k->sahte_kip) {
+		u32 x = k->sahte[h][of / 4];
+
+		/* sahte: tek atımlık flush 0 okunur; DSI durumları hazır */
+		if (h == K7C_DSS && (of == K7_RCH6_FLUSH_EN || of == 0x10128u))
+			return 0;
+		return x;
+	}
+	switch (h) {
+	case K7C_LM:
+		v = k->lm ? i2c_smbus_read_byte_data(k->lm, of) : -ENODEV;
+		return v < 0 ? 0xdeadbeef : (u32)v;
+	case K7C_PMIC: {
+		unsigned int r;
+
+		return (k->pmic && !regmap_read(k->pmic, of, &r)) ? r : 0xdeadbeef;
+	}
+	default:
+		return k->hw[h] ? readl(k->hw[h] + of) : 0xdeadbeef;
+	}
+}
+
+static noinline int k7d_yaz(void *ctx, int h, u32 of, u32 val)
+{
+	struct k7d *k = ctx;
+	int r = 0;
+
+	if (h < 0 || h >= K7C_HEDEF_SAYI || !k7c_yazma_izinli(h, of, val) ||
+	    ((h == K7C_GPIO4 || h == K7C_GPIO5) && of == K7C_GPIODIR && !k7c_gpio_dir_izinli(h, k7d_oku(k, h, of), val))) {
+		k->n_red++;
+		dev_err(k->dev, "kk: iz RED %s 0x%05x <- 0x%08x (beyaz liste disi)\n",
+			(h >= 0 && h < K7C_HEDEF_SAYI) ? k7c_hedef_ad[h] : "?", of, val);
+		return -EPERM;
+	}
+	mutex_lock(&k->yaz_kilit);
+	k->n_iz++;
+	if (iz)
+		dev_info(k->dev, "kk: iz %05u %s %05x %08x\n", k->n_iz, k7c_hedef_ad[h], of, val);
+	if (k->sahte_kip) {
+		k->sahte[h][of / 4] = val;
+		if (h == K7C_DSS && of == K7C_RSTZ)	/* sahte PHY: kilit + 4 şerit durağan (cihaz 0x1529) */
+			k->sahte[h][(K7C_DSI + 0xb0) / 4] = (val & 1) ? 0x1529 : 0;
+	} else {
+		switch (h) {
+		case K7C_LM:
+			r = k->lm ? i2c_smbus_write_byte_data(k->lm, of, val) : -ENODEV;
+			break;
+		case K7C_PMIC:
+			r = -EOPNOTSUPP;	/* G87: PMIC yazma yolu bu turda YOK (onay paketi §PMIC) */
+			dev_warn(k->dev, "kk: iz PMIC yazmasi YAPILMADI (yol kapali): 0x%02x <- 0x%02x\n", of, val);
+			break;
+		default:
+			writel(val, k->hw[h] + of);
+		}
+	}
+	mutex_unlock(&k->yaz_kilit);
+	return r == -EOPNOTSUPP ? 0 : r;
+}
+
+static void k7d_bekle_us(void *ctx, unsigned int us)
+{
+	struct k7d *k = ctx;
+
+	if (iz)
+		dev_info(k->dev, "kk: iz bekle %u us\n", us);
+	if (us >= 10000)
+		msleep(us / 1000);
+	else if (us >= 20)
+		usleep_range(us, us + us / 10);
+	else
+		udelay(us);
+}
+
+static void k7d_log(void *ctx, const char *s)
+{
+	struct k7d *k = ctx;
+
+	dev_info(k->dev, "kk: drm: %s\n", s);
+}
+
+static struct k7c_io k7d_io(struct k7d *k)
+{
+	return (struct k7c_io){ .ctx = k, .rd = k7d_oku, .wr = k7d_yaz, .bekle_us = k7d_bekle_us, .log = k7d_log };
+}
+
+/* ---------------- DW MIPI DSI yapıştırıcısı ---------------- */
+static void k7d_dsi_yaz(void *priv, u32 reg, u32 val)
+{
+	k7d_yaz(priv, K7C_DSS, K7C_DSI + reg, val);
+}
+
+static u32 k7d_dsi_oku(void *priv, u32 reg)
+{
+	return k7d_oku(priv, K7C_DSS, K7C_DSI + reg);
+}
+
+static int k7d_phy_init(void *priv)
+{
+	struct k7c_io io = k7d_io(priv);
+
+	return k7c_phy_init(&io) ? -EIO : 0;
+}
+
+static void k7d_phy_power_on(void *priv)
+{
+	struct k7c_io io = k7d_io(priv);
+
+	k7c_phy_mask_kaldir(&io);
+}
+
+static int k7d_lane_mbps(void *priv, const struct drm_display_mode *mode, unsigned long flags, u32 lanes, u32 format,
+			 unsigned int *mbps)
+{
+	struct k7c_pll p;
+
+	if (lanes != 4 || format != MIPI_DSI_FMT_RGB888 || mode->clock != (int)k7c_boe.khz)
+		return -EINVAL;
+	k7c_pll_hesap(K7C_DSI_BIT_MHZ, &p);
+	*mbps = p.serit_khz / 1000;	/* 1123 */
+	return 0;
+}
+
+static int k7d_timing(void *priv, unsigned int mbps, struct dw_mipi_dsi_dphy_timing *t)
+{
+	t->clk_hs2lp = K7C_CLK_HS2LP;
+	t->clk_lp2hs = K7C_CLK_LP2HS;
+	t->data_hs2lp = K7C_DATA_HS2LP;
+	t->data_lp2hs = K7C_DATA_LP2HS;
+	return 0;
+}
+
+static int k7d_esc(void *priv, unsigned int *esc)
+{
+	*esc = K7C_ESC_MHZ;
+	return 0;
+}
+
+static const struct dw_mipi_dsi_phy_ops k7d_phy_ops = {
+	.init = k7d_phy_init,
+	.power_on = k7d_phy_power_on,
+	.get_lane_mbps = k7d_lane_mbps,
+	.get_timing = k7d_timing,
+	.get_esc_clk_rate = k7d_esc,
+};
+
+static int k7d_host_attach(void *priv, struct mipi_dsi_device *d)
+{
+	struct k7d *k = priv;
+
+	k->dsi_bagli = true;
+	dev_info(k->dev, "kk: drm: panel DSI'ye baglandi (%u serit, bayrak 0x%lx)\n", d->lanes, d->mode_flags);
+	return 0;
+}
+
+static const struct dw_mipi_dsi_host_ops k7d_host_ops = { .attach = k7d_host_attach };
+
+/* ---------------- arka ışık (LM36274; 4.9 ölçeği 0..7020) ---------------- */
+static int k7d_bl_update(struct backlight_device *bd)
+{
+	struct k7d *k = bl_get_data(bd);
+	struct k7c_io io = k7d_io(k);
+	u32 seviye = backlight_get_brightness(bd);
+	u32 kod = k7c_bl_kod(seviye, k->bl_dogrusal);
+
+	dev_info(k->dev, "kk: drm: parlaklik seviye %u -> kod %u (%s kip)\n", seviye, kod,
+		 k->bl_dogrusal ? "dogrusal, tavan 1433" : "ustel, tavan 1930");
+	return k7c_bl_yaz(&io, kod) ? -EIO : 0;
+}
+
+static const struct backlight_ops k7d_bl_ops = { .update_status = k7d_bl_update, .options = BL_CORE_SUSPENDRESUME };
+
+/* ---------------- CRTC ---------------- */
+static void k7d_crtc_enable(struct drm_crtc *crtc, struct drm_atomic_state *st)
+{
+	struct k7d *k = container_of(crtc, struct k7d, crtc);
+	struct k7c_io io = k7d_io(k);
+
+	dev_info(k->dev, "kk: drm: ACMA: DBUF + LDI zamanlamasi, CRG DSI reset birak, panel gucu\n");
+	k7c_ldi_kur(&io, &k7c_boe);
+	k7d_yaz(k, K7C_CRG, K7C_PERRSTDIS3, K7C_PRST_DSI0);
+	k7d_bekle_us(k, 1000);
+	k7c_panel_guc_ac(&io);
+}
+
+static void k7d_crtc_disable(struct drm_crtc *crtc, struct drm_atomic_state *st)
+{
+	struct k7d *k = container_of(crtc, struct k7d, crtc);
+	struct k7c_io io = k7d_io(k);
+
+	dev_info(k->dev, "kk: drm: KAPAMA: panel gucu, CRG DSI reset, LDI kapat (DSS gucu acik kalir)\n");
+	k7c_panel_guc_kapat(&io);
+	k7d_yaz(k, K7C_CRG, K7C_PERRSTEN3, K7C_PRST_DSI0);
+	k7c_ldi_en(&io, 0);
+	k->ldi_acik = false;
+	if (crtc->state->event && !crtc->state->active) {
+		spin_lock_irq(&crtc->dev->event_lock);
+		drm_crtc_send_vblank_event(crtc, crtc->state->event);
+		crtc->state->event = NULL;
+		spin_unlock_irq(&crtc->dev->event_lock);
+	}
+}
+
+static void k7d_crtc_flush(struct drm_crtc *crtc, struct drm_atomic_state *st)
+{
+	struct k7d *k = container_of(crtc, struct k7d, crtc);
+	struct k7c_io io = k7d_io(k);
+
+	if (crtc->state->active && !k->ldi_acik) {
+		k7c_ldi_en(&io, 1);	/* 4.9 overlay_on sonu: single_frame_update */
+		k->ldi_acik = true;
+	}
+	if (crtc->state->event) {
+		spin_lock_irq(&crtc->dev->event_lock);
+		drm_crtc_send_vblank_event(crtc, crtc->state->event);	/* vblank kesmesi yok (E2-3: sayaçsız) */
+		crtc->state->event = NULL;
+		spin_unlock_irq(&crtc->dev->event_lock);
+	}
+}
+
+static enum drm_mode_status k7d_crtc_mode_valid(struct drm_crtc *crtc, const struct drm_display_mode *m)
+{
+	return (m->hdisplay == k7c_boe.hact && m->vdisplay == k7c_boe.vact && m->clock == (int)k7c_boe.khz) ?
+		MODE_OK : MODE_BAD;
+}
+
+static const struct drm_crtc_helper_funcs k7d_crtc_helper = {
+	.mode_valid = k7d_crtc_mode_valid,
+	.atomic_enable = k7d_crtc_enable,
+	.atomic_disable = k7d_crtc_disable,
+	.atomic_flush = k7d_crtc_flush,
+};
+
+static const struct drm_crtc_funcs k7d_crtc_funcs = {
+	.reset = drm_atomic_helper_crtc_reset,
+	.destroy = drm_crtc_cleanup,
+	.set_config = drm_atomic_helper_set_config,
+	.page_flip = drm_atomic_helper_page_flip,
+	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+};
+
+/* ---------------- primary plane (D2 / RCH6): XRGB8888 ya da RGB565, tam ekran ---------------- */
+static const u32 k7d_bicim[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_RGB565 };
+
+static int k7d_plane_check(struct drm_plane *p, struct drm_atomic_state *st)
+{
+	struct drm_plane_state *ns = drm_atomic_get_new_plane_state(st, p);
+	struct drm_crtc_state *cs;
+	int r;
+
+	if (!ns->crtc)
+		return 0;
+	cs = drm_atomic_get_new_crtc_state(st, ns->crtc);
+	r = drm_atomic_helper_check_plane_state(ns, cs, DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING, false, false);
+	if (r || !ns->visible)
+		return r;
+	if (ns->fb->width != k7c_boe.hact || ns->fb->height != k7c_boe.vact || ns->crtc_x || ns->crtc_y ||
+	    ns->fb->pitches[0] != k7c_boe.hact * ns->fb->format->cpp[0])
+		return -EINVAL;	/* D2 yalnız tam ekran, sıkı satır aralığı */
+	return 0;
+}
+
+static void k7d_plane_update(struct drm_plane *p, struct drm_atomic_state *st)
+{
+	struct k7d *k = container_of(p, struct k7d, plane);
+	struct drm_plane_state *ns = drm_atomic_get_new_plane_state(st, p);
+	struct k7c_io io = k7d_io(k);
+	dma_addr_t a;
+	bool b565;
+
+	if (!ns->fb || !ns->visible)
+		return;
+	a = drm_fb_dma_get_gem_addr(ns->fb, ns, 0);
+	b565 = ns->fb->format->format == DRM_FORMAT_RGB565;
+	if (a < k->havuz || a + (dma_addr_t)ns->fb->pitches[0] * k7c_boe.vact > k->havuz + k->havuz_boy || a > 0xffffffffull) {
+		dev_err(k->dev, "kk: drm: tampon 0x%llx ekran havuzu disinda; yazma yok\n", (u64)a);
+		return;
+	}
+	/* E2-2 dizisi (4.9 mutex yolu) + biçim yazmaçları (x1 tablosu, b) */
+	k7d_yaz(k, K7C_DSS, K7_CTL0_MUTEX, 1);
+	k7d_yaz(k, K7C_DSS, 0x50008u, b565 ? 0x86 : 0x10d);
+	k7d_yaz(k, K7C_DSS, K7_D2_CTRL, b565 ? 0x00 : 0x28);
+	k7d_yaz(k, K7C_DSS, K7_D2_ADDR0, (u32)a);
+	k7d_yaz(k, K7C_DSS, K7_D2_STRIDE0, ns->fb->pitches[0] / 16);
+	k7d_yaz(k, K7C_DSS, 0x50104u, b565 ? 1 : 0);
+	k7d_yaz(k, K7C_DSS, K7_D2_DFC_FMT, b565 ? 0x0 : 0xc);
+	k7d_yaz(k, K7C_DSS, K7_RCH6_FLUSH_EN, 1);
+	k7d_yaz(k, K7C_DSS, K7_CTL0_MUTEX, 0);
+	(void)io;
+}
+
+static const struct drm_plane_helper_funcs k7d_plane_helper = {
+	.atomic_check = k7d_plane_check,
+	.atomic_update = k7d_plane_update,
+};
+
+static const struct drm_plane_funcs k7d_plane_funcs = {
+	.update_plane = drm_atomic_helper_update_plane,
+	.disable_plane = drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
+	.reset = drm_atomic_helper_plane_reset,
+	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
+};
+
+/* commit sırası: kapamalar -> açmalar -> plane'ler (LDI açma flush'ta, DSI video kipinden SONRA: 4.9 overlay_on) */
+static void k7d_commit_tail(struct drm_atomic_state *st)
+{
+	struct drm_device *dev = st->dev;
+
+	drm_atomic_helper_commit_modeset_disables(dev, st);
+	drm_atomic_helper_commit_modeset_enables(dev, st);
+	drm_atomic_helper_commit_planes(dev, st, DRM_PLANE_COMMIT_ACTIVE_ONLY);
+	drm_atomic_helper_commit_hw_done(st);
+	drm_atomic_helper_cleanup_planes(dev, st);
+}
+
+static const struct drm_mode_config_helper_funcs k7d_mc_helper = { .atomic_commit_tail = k7d_commit_tail };
+
+static const struct drm_mode_config_funcs k7d_mc_funcs = {
+	.fb_create = drm_gem_fb_create,
+	.atomic_check = drm_atomic_helper_check,
+	.atomic_commit = drm_atomic_helper_commit,
+};
+
+DEFINE_DRM_GEM_DMA_FOPS(k7d_fops);
+
+static const struct drm_driver k7d_drv = {
+	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
+	DRM_GEM_DMA_DRIVER_OPS,
+	.fops = &k7d_fops,
+	.name = "kirin710",
+	.desc = "Kirin 710 DSS",
+	.major = 1,
+	.minor = 0,
+};
+
+/* ---------------- sahte kip (QEMU kuru koşusu) başlangıç değerleri = cihaz okumaları (G84-G86) ---------------- */
+static void k7d_sahte_tohum(struct k7d *k)
+{
+	u32 *d = k->sahte[K7C_DSS];
+
+	d[K7_LDI0_CTRL / 4] = 0xec1;
+	d[K7C_RSTZ / 4] = 0xf;
+	d[(K7C_DSI + 0xb0) / 4] = 0x1529;
+	d[(K7C_DSI + 0x74) / 4] = 0x15;	/* CMD_PKT_STATUS: cmd/pld_w/pld_r boş */
+	d[(K7C_DSI + 0x00) / 4] = 0x3133312a;
+	d[K7_CTL0_EN / 4] = 1;
+	d[K7_D2_ADDR0 / 4] = K7_FB_ADRES;
+	k->sahte[K7C_GPIO4][K7C_GPIODIR / 4] = 0xc9;
+	k->sahte[K7C_GPIO5][K7C_GPIODIR / 4] = 0x31;
+	k->sahte[K7C_LM][0x02 / 4] = 0x68;
+	k->sahte[K7C_PMIC][K7C_PMIC_LDO4_CTRL / 4] = 3;
+	k->sahte[K7C_PMIC][K7C_PMIC_LDO4_VSET / 4] = 5;
+}
+
+static void k7d_sahte_birak(void *v)
+{
+	struct k7d *k = v;
+	int i;
+
+	for (i = 0; i < K7C_HEDEF_SAYI; i++)
+		vfree(k->sahte[i]);
+}
+
+static int k7d_kaynak(struct platform_device *pdev, struct k7d *k)
+{
+	static const char * const ad[] = { "dss", "crg", "gpio4", "gpio5" };
+	struct device_node *n;
+	int i;
+
+	k->sahte_kip = of_property_read_bool(pdev->dev.of_node, "karakutu,sahte");
+	if (k->sahte_kip) {
+		for (i = 0; i < K7C_HEDEF_SAYI; i++) {
+			k->sahte[i] = vzalloc(k7d_boy[i] + 4);
+			if (!k->sahte[i])
+				return -ENOMEM;
+		}
+		k7d_sahte_tohum(k);
+		dev_warn(&pdev->dev, "kk: drm: SAHTE KIP: donanima erisim yok (kuru kosu)\n");
+		return devm_add_action_or_reset(&pdev->dev, k7d_sahte_birak, k);
+	}
+	for (i = 0; i < 4; i++) {
+		struct resource *r = platform_get_resource_byname(pdev, IORESOURCE_MEM, ad[i]);
+
+		if (!r || resource_size(r) < k7d_boy[i])
+			return dev_err_probe(&pdev->dev, -EINVAL, "kk: drm: reg %s eksik\n", ad[i]);
+		k->hw[i] = devm_ioremap(&pdev->dev, r->start, resource_size(r));
+		if (!k->hw[i])
+			return -ENOMEM;
+	}
+	n = of_parse_phandle(pdev->dev.of_node, "karakutu,lm36274", 0);
+	if (n) {
+		k->lm = of_find_i2c_device_by_node(n);
+		of_node_put(n);
+	}
+	if (!k->lm)
+		return dev_err_probe(&pdev->dev, -EPROBE_DEFER, "kk: drm: LM36274 i2c aygiti yok\n");
+	return 0;
+}
+
+static int k7d_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct backlight_properties bp = { .type = BACKLIGHT_RAW, .max_brightness = K7C_BL_PANEL_AZAMI };
+	struct reserved_mem *rm;
+	struct device_node *rn;
+	struct k7d *k;
+	int r;
+
+	k = devm_drm_dev_alloc(dev, &k7d_drv, struct k7d, drm);
+	if (IS_ERR(k))
+		return PTR_ERR(k);
+	k->dev = dev;
+	mutex_init(&k->yaz_kilit);
+	platform_set_drvdata(pdev, k);
+	r = k7d_kaynak(pdev, k);
+	if (r)
+		return r;
+
+	rn = of_parse_phandle(dev->of_node, "memory-region", 0);
+	rm = rn ? of_reserved_mem_lookup(rn) : NULL;
+	of_node_put(rn);
+	if (!rm)
+		return dev_err_probe(dev, -EINVAL, "kk: drm: ekran havuzu (memory-region) yok\n");
+	k->havuz = rm->base;
+	k->havuz_boy = rm->size;
+	r = of_reserved_mem_device_init(dev);
+	if (r)
+		return dev_err_probe(dev, r, "kk: drm: havuz baglanamadi\n");
+
+	/* arka ışık kipi: LM36274 0x02 bit3 (1 doğrusal; önyükleyici 0x68). Yalnız okuma; 0x02 YAZILMAZ (E2-4). */
+	r = k7d_oku(k, K7C_LM, 0x02);
+	k->bl_dogrusal = (r == (int)0xdeadbeef) ? 1 : !!(r & 0x08);
+	bp.brightness = 4000;	/* 4.9 bl-def; doğrusal kipte kod tavanı 1433 */
+	k->bl = devm_backlight_device_register(dev, "kirin710-bl", dev, k, &k7d_bl_ops, &bp);
+	if (IS_ERR(k->bl))
+		return PTR_ERR(k->bl);
+
+	k->pd.base = k->sahte_kip ? (void __iomem *)k->sahte[K7C_DSS] + K7C_DSI : k->hw[K7C_DSS] + K7C_DSI;
+	k->pd.max_data_lanes = 4;
+	k->pd.phy_ops = &k7d_phy_ops;
+	k->pd.host_ops = &k7d_host_ops;
+	k->pd.io_write = k7d_dsi_yaz;
+	k->pd.io_read = k7d_dsi_oku;
+	k->pd.priv_data = k;
+	k->dsi = dw_mipi_dsi_probe(pdev, &k->pd);
+	if (IS_ERR(k->dsi))
+		return dev_err_probe(dev, PTR_ERR(k->dsi), "kk: drm: DW DSI\n");
+	if (!k->dsi_bagli) {
+		dw_mipi_dsi_remove(k->dsi);
+		return dev_err_probe(dev, -EPROBE_DEFER, "kk: drm: panel henuz baglanmadi\n");
+	}
+
+	r = drmm_mode_config_init(&k->drm);
+	if (r)
+		goto dsi;
+	k->drm.mode_config.min_width = k->drm.mode_config.max_width = k7c_boe.hact;
+	k->drm.mode_config.min_height = k->drm.mode_config.max_height = k7c_boe.vact;
+	k->drm.mode_config.funcs = &k7d_mc_funcs;
+	k->drm.mode_config.helper_private = &k7d_mc_helper;
+	r = drm_universal_plane_init(&k->drm, &k->plane, 0, &k7d_plane_funcs, k7d_bicim, ARRAY_SIZE(k7d_bicim), NULL,
+				     DRM_PLANE_TYPE_PRIMARY, "D2");
+	if (r)
+		goto dsi;
+	drm_plane_helper_add(&k->plane, &k7d_plane_helper);
+	r = drm_crtc_init_with_planes(&k->drm, &k->crtc, &k->plane, NULL, &k7d_crtc_funcs, "OV0");
+	if (r)
+		goto dsi;
+	drm_crtc_helper_add(&k->crtc, &k7d_crtc_helper);
+	r = drm_simple_encoder_init(&k->drm, &k->enc, DRM_MODE_ENCODER_DSI);
+	if (r)
+		goto dsi;
+	k->enc.possible_crtcs = drm_crtc_mask(&k->crtc);
+	r = dw_mipi_dsi_bind(k->dsi, &k->enc);
+	if (r)
+		goto dsi;
+	drm_mode_config_reset(&k->drm);
+	if (!k->sahte_kip)
+		drm_aperture_remove_framebuffers(&k7d_drv);	/* simplefb devri */
+	r = drm_dev_register(&k->drm, 0);
+	if (r)
+		goto bind;
+	drm_fbdev_dma_setup(&k->drm, 32);
+	dev_info(dev, "kk: drm: hazir (%s; havuz %pa + 0x%llx; arka isik %s; yazma %u, red %u)\n",
+		 k->sahte_kip ? "SAHTE" : "donanim", &k->havuz, (u64)k->havuz_boy, k->bl_dogrusal ? "dogrusal" : "ustel",
+		 k->n_iz, k->n_red);
+	return 0;
+bind:
+	dw_mipi_dsi_unbind(k->dsi);
+dsi:
+	dw_mipi_dsi_remove(k->dsi);
+	return r;
+}
+
+static void k7d_remove(struct platform_device *pdev)
+{
+	struct k7d *k = platform_get_drvdata(pdev);
+
+	drm_dev_unregister(&k->drm);
+	drm_atomic_helper_shutdown(&k->drm);
+	dw_mipi_dsi_unbind(k->dsi);
+	dw_mipi_dsi_remove(k->dsi);
+	of_reserved_mem_device_release(&pdev->dev);
+}
+
+static void k7d_shutdown(struct platform_device *pdev)
+{
+	drm_atomic_helper_shutdown(&((struct k7d *)platform_get_drvdata(pdev))->drm);
+}
+
+static const struct of_device_id k7d_of[] = { { .compatible = "karakutu,kirin710-drm" }, { } };
+MODULE_DEVICE_TABLE(of, k7d_of);
+
+static struct platform_driver k7d_pdrv = {
+	.probe = k7d_probe,
+	.remove = k7d_remove,
+	.shutdown = k7d_shutdown,
+	.driver = { .name = "kirin710-drm", .of_match_table = k7d_of },
+};
+
+/* ---------------- panel: BOE NT36682A (DCS yalnız 4.9 DT komutları) ---------------- */
+struct k7p {
+	struct drm_panel panel;
+	struct mipi_dsi_device *dsi;
+};
+
+static const struct drm_display_mode k7p_mod = {
+	.clock = 192000,
+	.hdisplay = 1080, .hsync_start = 1080 + 196, .hsync_end = 1080 + 196 + 16, .htotal = 1338,
+	.vdisplay = 2312, .vsync_start = 2312 + 10, .vsync_end = 2312 + 10 + 10, .vtotal = 2386,
+	.width_mm = 68, .height_mm = 145,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+/* 4.9 "29 01 00 00 0a 00 02 ff 10": GENERIC LONG WRITE (0x29), 2 bayt. Ana hat mipi_dsi_generic_write 2 baytı
+ * kısa pakete (0x23) çevirirdi; 4.9 ile aynı paket türü için ileti doğrudan kurulur. */
+static int k7p_ff10(struct mipi_dsi_device *d)
+{
+	static const u8 b[2] = { 0xff, 0x10 };
+	struct mipi_dsi_msg m = { .channel = d->channel, .type = MIPI_DSI_GENERIC_LONG_WRITE, .tx_buf = b, .tx_len = 2,
+				  .flags = MIPI_DSI_MSG_USE_LPM };
+
+	return d->host->ops->transfer(d->host, &m) < 0 ? -EIO : 0;
+}
+
+static int k7p_prepare(struct drm_panel *p)
+{
+	struct k7p *k = container_of(p, struct k7p, panel);
+	int r;
+
+	r = k7p_ff10(k->dsi);
+	udelay(10);
+	if (!r)
+		r = mipi_dsi_dcs_exit_sleep_mode(k->dsi);
+	msleep(10);
+	if (!r)
+		r = mipi_dsi_dcs_set_display_on(k->dsi);
+	udelay(10);
+	dev_info(&k->dsi->dev, "kk: panel: acma komutlari (ff 10, 0x11, 0x29) %s\n", r ? "HATA" : "tamam");
+	return r;
+}
+
+static int k7p_enable(struct drm_panel *p)
+{
+	msleep(100);	/* dis-on-cmds-delay-margin 100 ms: ilk parlaklık yazmasından önce */
+	return 0;
+}
+
+static int k7p_disable(struct drm_panel *p)
+{
+	struct k7p *k = container_of(p, struct k7p, panel);
+	int r = mipi_dsi_dcs_set_display_off(k->dsi);
+
+	msleep(20);
+	r |= mipi_dsi_dcs_enter_sleep_mode(k->dsi);
+	msleep(70);
+	dev_info(&k->dsi->dev, "kk: panel: kapama komutlari (0x28, 0x10) %s\n", r ? "HATA" : "tamam");
+	return r;
+}
+
+static int k7p_get_modes(struct drm_panel *p, struct drm_connector *c)
+{
+	struct drm_display_mode *m = drm_mode_duplicate(c->dev, &k7p_mod);
+
+	if (!m)
+		return -ENOMEM;
+	drm_mode_set_name(m);
+	drm_mode_probed_add(c, m);
+	c->display_info.width_mm = m->width_mm;
+	c->display_info.height_mm = m->height_mm;
+	return 1;
+}
+
+static const struct drm_panel_funcs k7p_funcs = {
+	.prepare = k7p_prepare,
+	.enable = k7p_enable,
+	.disable = k7p_disable,
+	.get_modes = k7p_get_modes,
+};
+
+static int k7p_probe(struct mipi_dsi_device *d)
+{
+	struct k7p *k = devm_kzalloc(&d->dev, sizeof(*k), GFP_KERNEL);
+	int r;
+
+	if (!k)
+		return -ENOMEM;
+	k->dsi = d;
+	mipi_dsi_set_drvdata(d, k);
+	d->lanes = 4;
+	d->format = MIPI_DSI_FMT_RGB888;
+	d->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST | MIPI_DSI_MODE_LPM;	/* EOT açık, sürekli saat */
+	drm_panel_init(&k->panel, &d->dev, &k7p_funcs, DRM_MODE_CONNECTOR_DSI);
+	r = drm_panel_of_backlight(&k->panel);
+	if (r)
+		return r;
+	drm_panel_add(&k->panel);
+	r = mipi_dsi_attach(d);
+	if (r)
+		drm_panel_remove(&k->panel);
+	return r;
+}
+
+static void k7p_remove(struct mipi_dsi_device *d)
+{
+	struct k7p *k = mipi_dsi_get_drvdata(d);
+
+	mipi_dsi_detach(d);
+	drm_panel_remove(&k->panel);
+}
+
+static const struct of_device_id k7p_of[] = { { .compatible = "karakutu,boe-nt36682a" }, { } };
+MODULE_DEVICE_TABLE(of, k7p_of);
+
+static struct mipi_dsi_driver k7p_drv = {
+	.probe = k7p_probe,
+	.remove = k7p_remove,
+	.driver = { .name = "kirin710-boe-nt36682a", .of_match_table = k7p_of },
+};
+
+static int __init k7d_init(void)
+{
+	int r = mipi_dsi_driver_register(&k7p_drv);
+
+	if (r)
+		return r;
+	r = platform_driver_register(&k7d_pdrv);
+	if (r)
+		mipi_dsi_driver_unregister(&k7p_drv);
+	return r;
+}
+module_init(k7d_init);
+
+static void __exit k7d_exit(void)
+{
+	platform_driver_unregister(&k7d_pdrv);
+	mipi_dsi_driver_unregister(&k7p_drv);
+}
+module_exit(k7d_exit);
+
+MODULE_DESCRIPTION("Kirin 710 display (Kara Kutu E2-3): DSS + DW MIPI DSI glue + BOE NT36682A + LM36274");
+MODULE_LICENSE("GPL");

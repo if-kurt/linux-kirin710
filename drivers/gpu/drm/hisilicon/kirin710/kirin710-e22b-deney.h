@@ -74,6 +74,7 @@ static inline int k7b_vfp_izinli(u32 v)
  *  - DMA_OFT_X1 = genişlik * bpp / 16 - 1: 0x10d -> 0x86; STRIDE0 = stride / 16 (:2677): 0x10e -> 0x87.
  *  - c: OVL katman boyu/bitiş = (x_son - 1) | (y_son - 1) << 16 (:4640-4646, :4677-4684): 0x09070437 -> 0x02410437
  *    (1080 x 578); D2 OFT_Y1 / STRETCH_SIZE_VRT 0x907 -> 0x241; DFC_DISP_SIZE 0x04370907 -> 0x04370241. OV_SIZE,
+ *    G87 cihaz: önyükleyici LAYER0_PEPOS'u (0x6003c) 0 bırakıyor (4.9 yazardı); tabloda YOK, dokunulmaz.
  *    DST_ENDPOS, BG_COLOR DEĞİŞMEZ (arka plan görünür). OV0 flush: MCTL_OV0_FLUSH_EN (0x10128) <- 0xf (:4297, :3887).
  *  - 4.9 her karede CH_REG_DEFAULT darbesi + tüm kanal yazmaçlarını yazar; burada YALNIZ değişenler (4.9-dışı fark,
  *    raporda). Uygulamadan önce her girdinin cihazdaki değeri 'eski' ile karşılaştırılır; tutmazsa YAZMA YOK.
@@ -90,13 +91,12 @@ static const struct k7b_yd k7b_b_tablo[K7B_B_SAYI] = {
 	{ 0x50104u, 0x0u, 0x1u },			/* DFC_PIX_IN_NUM */
 	{ 0x5010cu, 0xcu, 0x0u },			/* DFC_DISP_FMT */
 };
-#define K7B_C_SAYI		5
+#define K7B_C_SAYI		4
 static const struct k7b_yd k7b_c_tablo[K7B_C_SAYI] = {
 	{ 0x5000cu, 0x907u, 0x241u },			/* DMA_OFT_Y1 */
 	{ 0x50018u, 0x907u, 0x241u },			/* DMA_STRETCH_SIZE_VRT */
 	{ 0x50100u, 0x04370907u, 0x04370241u },		/* DFC_DISP_SIZE */
 	{ 0x60018u, 0x09070437u, 0x02410437u },		/* OVL0 LAYER0_SIZE */
-	{ 0x6003cu, 0x09070437u, 0x02410437u },		/* OVL0 LAYER0_PEPOS */
 };
 
 static inline int k7b_tablo_izinli(const struct k7b_yd *t, int n, u32 of, u32 val)

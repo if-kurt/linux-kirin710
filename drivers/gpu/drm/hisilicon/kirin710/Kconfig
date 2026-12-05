@@ -8,3 +8,14 @@ config DRM_KIRIN710_KK
 	  Kirin 710 (RCH D2 -> OV0 -> CTL0 -> LDI0 -> DSI0) without a mode set.
 	  The only hardware write is the D2 scanout address flip (with the
 	  vendor mutex/flush sequence), triggered by hand through sysfs.
+
+config DRM_KIRIN710_KK_DENEY
+	bool "Kirin 710 DSS power experiments (Kara Kutu E2-2b, TEST image only)"
+	depends on DRM_KIRIN710_KK && KK_SENSOR_OKUMA && KK_LM36274_TEST
+	help
+	  Test image only. Adds sysfs "deney" experiments on the taken-over
+	  pipeline (panel sleep via DCS 0x28/0x10 and wake 0x11/0x29, backlight
+	  off and restore to the boot value, D2 RGB565, top-quarter layer,
+	  50/42 Hz vertical front porch). Each experiment waits for a charge
+	  window, measures battery current, reverts automatically and reads
+	  back every register. Also a read-only "gpio" dump of GPIO4/GPIO5.

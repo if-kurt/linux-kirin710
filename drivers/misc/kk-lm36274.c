@@ -19,6 +19,9 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/types.h>
+#if IS_ENABLED(CONFIG_KK_LM36274_TEST)
+#define KK_LM_TEST 1	/* G87 E2-2b test imajı: 'geri' (yalnız 1252) + kk_lm_deney() */
+#endif
 #include "kk-p1-lm-karar.h"
 
 struct kk_lm {
@@ -44,7 +47,7 @@ static noinline int kk_lm_i2c_yaz(void *ctx, int reg, int val)
 
 	if (WARN_ON(lm->c->addr != KK_LM_ADRES || !kk_lm_yazma_izinli(reg, val)))
 		return -EPERM;
-	return i2c_smbus_write_byte_data(lm->c, reg, 0);
+	return i2c_smbus_write_byte_data(lm->c, reg, val);
 }
 
 static void kk_lm_log(void *ctx, const char *satir)
@@ -67,10 +70,10 @@ static ssize_t kk_arka_isik_show(struct device *dev, struct device_attribute *a,
 		m = kk_lm_i2c_oku(lm, KK_LM_MSB);
 		e = kk_lm_i2c_oku(lm, KK_LM_EN);
 	}
-	n = sysfs_emit(buf, "durum=%s kimlik=%d kilit=%d yazma=%u hata=%u acilis 04=%02x 05=%02x 08=%02x 09=%02x 01=%02x canli 04=%d 05=%d 08=%d kip=uretim\n",
+	n = sysfs_emit(buf, "durum=%s kimlik=%d kilit=%d yazma=%u hata=%u acilis 04=%02x 05=%02x 08=%02x 09=%02x 01=%02x canli 04=%d 05=%d 08=%d kip=%s\n",
 		       d->kapali ? "kapali" : "acik", d->kimlik, d->kilit, d->yazma, d->hata, d->reg[KK_LM_LSB] & 0xff,
 		       d->reg[KK_LM_MSB] & 0xff, d->reg[KK_LM_EN] & 0xff, d->reg[KK_LM_BIAS1] & 0xff, d->reg[KK_LM_REV] & 0xff,
-		       l, m, e);
+		       l, m, e, IS_ENABLED(CONFIG_KK_LM36274_TEST) ? "test" : "uretim");
 	mutex_unlock(&lm->kilit);
 	return n;
 }
@@ -81,6 +84,14 @@ static ssize_t kk_arka_isik_store(struct device *dev, struct device_attribute *a
 	struct kk_lm_io io = { .ctx = lm, .rd = kk_lm_i2c_oku, .wr = kk_lm_i2c_yaz, .log = kk_lm_log };
 	int r;
 
+#ifdef KK_LM_TEST
+	if (sysfs_streq(buf, "geri")) {
+		mutex_lock(&lm->kilit);
+		r = kk_lm_geri(&lm->d, &io);
+		mutex_unlock(&lm->kilit);
+		return r ? -EIO : len;
+	}
+#endif
 	if (!sysfs_streq(buf, "kapat"))
 		return -EINVAL;	/* üretimde tek komut; "geri" yok */
 	mutex_lock(&lm->kilit);
@@ -89,6 +100,28 @@ static ssize_t kk_arka_isik_store(struct device *dev, struct device_attribute *a
 	return r ? -EIO : len;
 }
 static DEVICE_ATTR_RW(kk_arka_isik);
+
+#ifdef KK_LM_TEST
+static struct kk_lm *kk_lm_tek;
+int kk_lm_deney(int ac);
+
+/* G87 E2-2b deney sürücüsü için (yalnız test imajı): ac = 0 -> kapat (0x04/0x05 <- 0), 1 -> geri (yalnız 1252). */
+int kk_lm_deney(int ac)
+{
+	struct kk_lm *lm = READ_ONCE(kk_lm_tek);
+	struct kk_lm_io io;
+	int r;
+
+	if (!lm)
+		return -ENODEV;
+	io = (struct kk_lm_io){ .ctx = lm, .rd = kk_lm_i2c_oku, .wr = kk_lm_i2c_yaz, .log = kk_lm_log };
+	mutex_lock(&lm->kilit);
+	r = ac ? kk_lm_geri(&lm->d, &io) : kk_lm_kapat(&lm->d, &io);
+	mutex_unlock(&lm->kilit);
+	return r ? -EIO : 0;
+}
+EXPORT_SYMBOL_GPL(kk_lm_deney);
+#endif
 
 static struct attribute *kk_lm_attrs[] = { &dev_attr_kk_arka_isik.attr, NULL };
 ATTRIBUTE_GROUPS(kk_lm);
@@ -112,6 +145,9 @@ static int kk_lm_probe(struct i2c_client *c)
 	mutex_lock(&lm->kilit);
 	kk_lm_probe_oku(&lm->d, &io);
 	mutex_unlock(&lm->kilit);
+#ifdef KK_LM_TEST
+	WRITE_ONCE(kk_lm_tek, lm);
+#endif
 	return 0;	/* kimlik tutmasa da bağlı kalır (sysfs: durum + kilit); yazma kilitli */
 }
 

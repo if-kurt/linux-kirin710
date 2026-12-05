@@ -31,7 +31,11 @@
 #define KK_LM_BL_EN	0x17
 #define KK_LM_BL_BIAS1	0x99
 #define KK_LM_YOK	(-1000)	/* okunmadı */
+#ifdef KK_LM_TEST
+#define KK_LM_YAZMA_SINIR	24	/* G87 E2-2b test imajı: a2 deneyi (kapat + geri) en çok 6 kez */
+#else
 #define KK_LM_YAZMA_SINIR	2
+#endif
 
 /* Okunabilen yazmaçlar: 0x01-0x0E, 0x10, 0x11. 0x0F HİÇBİR YOLDA okunmaz. */
 static inline int kk_lm_okunur(int reg)
@@ -49,6 +53,11 @@ static inline int kk_lm_kimlik_ok(const int *r)
 /* DERLENMİŞ BEYAZ LİSTE (üretim): yalnız 0x04 <- 0 ve 0x05 <- 0. */
 static inline int kk_lm_yazma_izinli(int reg, int val)
 {
+#ifdef KK_LM_TEST
+	/* G87 E2-2b (YALNIZ test imajı): açılış değerine geri yükleme 0x04 <- 0x04, 0x05 <- 0x9C (1252/2047) */
+	if ((reg == KK_LM_LSB && val == KK_LM_BL_LSB) || (reg == KK_LM_MSB && val == KK_LM_BL_MSB))
+		return 1;
+#endif
 	return (reg == KK_LM_LSB || reg == KK_LM_MSB) && val == 0;
 }
 
@@ -114,31 +123,36 @@ static inline void kk_lm_probe_oku(struct kk_lm_durum *d, const struct kk_lm_io 
 		  d->kimlik ? "ACIK (yalniz sysfs 'kapat': 0x04/0x05 <- 0)" : "KILITLI");
 }
 
-/* Beyaz listeli tek yazma (değer hep 0) + geri okuma. 0 = AYNI. */
-static inline int kk_lm_yaz0(struct kk_lm_durum *d, const struct kk_lm_io *io, int reg)
+/* Beyaz listeli tek yazma + geri okuma. 0 = AYNI. (Üretimde değer hep 0; test imajında ayrıca açılış değeri.) */
+static inline int kk_lm_yazd(struct kk_lm_durum *d, const struct kk_lm_io *io, int reg, int val)
 {
 	int r, g;
 
-	if (!kk_lm_yazma_izinli(reg, 0) || d->yazma >= KK_LM_YAZMA_SINIR) {
+	if (!kk_lm_yazma_izinli(reg, val) || d->yazma >= KK_LM_YAZMA_SINIR) {
 		d->hata++;
-		kk_lmp_log(io, "IZINSIZ yazma reddedildi: 0x%02x <- 0x00 (yazma %u)", reg, d->yazma);
+		kk_lmp_log(io, "IZINSIZ yazma reddedildi: 0x%02x <- 0x%02x (yazma %u)", reg, val, d->yazma);
 		return -1;
 	}
 	d->yazma++;
-	r = io->wr(io->ctx, reg, 0);
+	r = io->wr(io->ctx, reg, val);
 	if (r < 0) {
 		d->hata++;
-		kk_lmp_log(io, "YAZMA %u: 0x%02x <- 0x00 I2C HATA %d", d->yazma, reg, r);
+		kk_lmp_log(io, "YAZMA %u: 0x%02x <- 0x%02x I2C HATA %d", d->yazma, reg, val, r);
 		return -2;
 	}
 	g = io->rd(io->ctx, reg);
-	kk_lmp_log(io, "YAZMA %u: 0x%02x <- 0x00; geri 0x%02x %s", d->yazma, reg, g & 0xff,
-		  g == 0 ? "AYNI" : (g < 0 ? "OKUMA HATA" : "FARKLI"));
-	if (g != 0) {
+	kk_lmp_log(io, "YAZMA %u: 0x%02x <- 0x%02x; geri 0x%02x %s", d->yazma, reg, val, g & 0xff,
+		  g == val ? "AYNI" : (g < 0 ? "OKUMA HATA" : "FARKLI"));
+	if (g != val) {
 		d->hata++;
 		return -3;
 	}
 	return 0;
+}
+
+static inline int kk_lm_yaz0(struct kk_lm_durum *d, const struct kk_lm_io *io, int reg)
+{
+	return kk_lm_yazd(d, io, reg, 0);
 }
 
 /*
@@ -164,5 +178,31 @@ static inline int kk_lm_kapat(struct kk_lm_durum *d, const struct kk_lm_io *io)
 	kk_lmp_log(io, "kapat: tamam (0x04=0x00 0x05=0x00; parlaklik 0)");
 	return 0;
 }
+
+#ifdef KK_LM_TEST
+/*
+ * G87 E2-2b (YALNIZ test imajı): açılış değerine geri yükleme = 4.9 set_brightness sırası (LSB -> MSB): 0x04 <- 0x04,
+ * 0x05 <- 0x9C (1252/2047, önyükleyici değeri; başka değer yok). Yalnız 'kapat' tamamlanmışsa. Hata -> KİLİT.
+ */
+static inline int kk_lm_geri(struct kk_lm_durum *d, const struct kk_lm_io *io)
+{
+	if (d->kilit || !d->kimlik) {
+		kk_lmp_log(io, "geri: reddedildi (%s)", d->kimlik ? "kilitli" : "kimlik tutmadi");
+		return -1;
+	}
+	if (!d->kapali) {
+		kk_lmp_log(io, "geri: zaten acik; yazma yok");
+		return 0;
+	}
+	if (kk_lm_yazd(d, io, KK_LM_LSB, KK_LM_BL_LSB) || kk_lm_yazd(d, io, KK_LM_MSB, KK_LM_BL_MSB)) {
+		d->kilit = 1;
+		kk_lmp_log(io, "geri: BASARISIZ -> KILIT; baska yazma yok");
+		return -4;
+	}
+	d->kapali = 0;
+	kk_lmp_log(io, "geri: tamam (0x04=0x04 0x05=0x9c; parlaklik 1252/2047)");
+	return 0;
+}
+#endif
 
 #endif /* KK_P1_LM_KARAR_H */

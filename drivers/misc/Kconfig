@@ -988,6 +988,14 @@ config KK_LM36274_KK
 	  0x05 <- 0 (compiled whitelist {0x04<-0, 0x05<-0}), each read back.
 	  There is no restore path; reboot restores the bootloader value.
 
+config KK_LM36274_TEST
+	bool "Kara Kutu: LM36274 restore-to-boot-value path (TEST image only)"
+	depends on KK_LM36274_KK
+	help
+	  Test image only (G87 E2-2b). Adds "geri" to kk_arka_isik and the
+	  kk_lm_deney() hook: 0x04 <- 0x04, 0x05 <- 0x9C (boot value 1252/2047,
+	  no other value), allowed only after "kapat", each write read back.
+
 config KK_S1_SAHTE
 	bool "Kara Kutu: S1 FAKE i2c3/LM36274 adapter and fake bases (QEMU only)"
 	depends on I2C && OF

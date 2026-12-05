@@ -35,6 +35,15 @@
 #include <drm/drm_plane.h>
 
 #include "kirin710-e22-karar.h"
+#if IS_ENABLED(CONFIG_DRM_KIRIN710_KK_DENEY)
+#include <linux/kthread.h>
+#include "kirin710-e22b-deney.h"
+#define K7_DENEY 1
+static inline int k7_deney_izinli(u32 of, u32 val) { return k7b_yazma_izinli(of, val); }
+#else
+#define K7_DENEY 0
+static inline int k7_deney_izinli(u32 of, u32 val) { return 0; }
+#endif
 
 #define K7_DSS_BOY	0x81000
 #define K7_DSS_MIN	(K7_LDI0_INTS + 4)
@@ -51,6 +60,12 @@ struct k7 {
 	bool cevrildi, kilitli;		/* kilitli: geri çevirme başarısız -> başka yazma yok, tampon bırakılmaz */
 	unsigned int yazma;
 	char son[320];
+#if K7_DENEY
+	void __iomem *gpio4, *gpio5;
+	char dn_tur[4];
+	bool dn_aktif, dn_iptal;	/* dn_aktif: deney iş parçacığı sürüyor; cevir/geri/yeni deney reddedilir */
+	char dn_son[512];
+#endif
 };
 
 static void k7_logf(void *ctx, const char *s)
@@ -74,7 +89,7 @@ static noinline int k7_mmio_yaz(void *ctx, u32 of, u32 val)
 {
 	struct k7 *k = ctx;
 
-	if (WARN_ON(k->kilitli || !k7_yazma_izinli(of, val, k->tampon_adr)))
+	if (WARN_ON(k->kilitli || !(k7_yazma_izinli(of, val, k->tampon_adr) || k7_deney_izinli(of, val))))
 		return -EPERM;
 	writel(val, k->dss + of);
 	return 0;
@@ -174,6 +189,12 @@ static int k7_cevir_calis(struct k7 *k, bool cevir)
 	io.ctx = k;
 	if (k->kilitli)
 		return -EPERM;
+#if K7_DENEY
+	if (READ_ONCE(k->dn_aktif)) {
+		dev_info(k->dev, "kk: dss: %s reddedildi: deney suruyor\n", cevir ? "cevir" : "geri");
+		return -EBUSY;
+	}
+#endif
 	if (cevir == k->cevrildi) {
 		dev_info(k->dev, "kk: dss: %s istegi: zaten %s; yazma yok\n", cevir ? "cevir" : "geri",
 			 cevir ? "cevrilmis" : "onyukleyici tamponunda");
@@ -246,7 +267,349 @@ static ssize_t geri_store(struct device *dev, struct device_attribute *a, const 
 }
 static DEVICE_ATTR_WO(geri);
 
-static struct attribute *k7_attrs[] = { &dev_attr_durum.attr, &dev_attr_cevir.attr, &dev_attr_geri.attr, NULL };
+#if K7_DENEY
+/* ---- G87 E2-2b: gözsüz güç deneyleri (YALNIZ test imajı; CONFIG_DRM_KIRIN710_KK_DENEY) ----
+ * sysfs deney <- a1|a2|b|c|d|iptal: iş parçacığı bir sonraki şarj penceresini (G45 ölçüm düzeni) bekler, 15 sn yerleşme,
+ * 40 sn ön ölçüm, UYGULA, 90 sn deney ölçümü (d: 50 Hz 40 sn + 42 Hz 40 sn), OTOMATİK GERİ AL + geri okuma, 40 sn son
+ * ölçüm. ibat = kk_sensor_pil() (coul saf SPMI okuması), 1 sn. Underflow (LDI INTS b2, silinmeden) her 5 sn ve her adımda.
+ * deney_durum: son özet. gpio: gpio4/gpio5 PL061 yazmaçlarının SALT okuması (saat/reset bekçili).
+ */
+int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
+int kk_lm_deney(int ac);
+
+static int k7b_bekci_s(struct k7 *k)
+{
+	u32 st5 = readl(k->crg + 0x05c), rst3 = readl(k->crg + 0x08c);
+
+	if (!(st5 & BIT(28)) || (rst3 & BIT(28))) {
+		dev_warn(k->dev, "kk: dss: bekci S tutmadi (PERSTAT5 0x%x PERRSTSTAT3 0x%x); DSI'ye dokunulmadi\n", st5, rst3);
+		return -EIO;
+	}
+	return 0;
+}
+
+static int k7b_ornek(int *ib, int *vb)
+{
+	int pil;
+	bool g;
+
+	return kk_sensor_pil(vb, ib, &pil, &g);
+}
+
+/* underflow bitinin yeni yükselişi (bekçili okuma). 1 = yükseldi */
+static int k7b_unflow(struct k7 *k, u32 ints0)
+{
+	u32 v;
+
+	mutex_lock(&k->kilit);
+	v = k7_bekci(k) ? ints0 : k7_rd(k, K7_LDI0_INTS);
+	mutex_unlock(&k->kilit);
+	return (v & K7_BIT_UNFLOW) && !(ints0 & K7_BIT_UNFLOW);
+}
+
+/* sn saniye örnekle (ilk 'atla' örnek istatistiğe girmez). 0 tamam, -1 iptal, -2 underflow */
+static int k7b_ornekle(struct k7 *k, int sn, int atla, struct k7b_ist *ist, bool *bitti, bool unflow_izle, u32 ints0)
+{
+	int i, ib, vb, ard = 0;
+
+	for (i = 0; i < sn; i++) {
+		if (READ_ONCE(k->dn_iptal))
+			return -1;
+		msleep(1000);
+		if (k7b_ornek(&ib, &vb))
+			continue;
+		if (ib > -12) {
+			if (++ard >= 3)
+				*bitti = true;
+		} else {
+			ard = 0;
+		}
+		if (ist && i >= atla)
+			k7b_ist_ekle(ist, ib, vb);
+		if (unflow_izle && i % 5 == 4 && k7b_unflow(k, ints0))
+			return -2;
+	}
+	return 0;
+}
+
+static void k7b_ozet(char *b, size_t n, const char *ad, const struct k7b_ist *s)
+{
+	long o, d;
+
+	k7b_ist_sonuc(s, &o, &d);
+	scnprintf(b, n, "%s=%s%ld.%ld+-%ld.%ld(n%d)", ad, o < 0 ? "-" : "", (o < 0 ? -o : o) / 10, (o < 0 ? -o : o) % 10,
+		  d / 10, d % 10, s->n);
+}
+
+static void k7b_dolgu_565(struct k7 *k)
+{
+	static const u16 renk[8] = { 0xffff, 0xffe0, 0x07ff, 0x07e0, 0xf81f, 0xf800, 0x001f, 0x0000 };
+	u16 *satir = kmalloc(2160, GFP_KERNEL);
+	unsigned int x, y;
+
+	if (!satir)
+		return;
+	for (x = 0; x < K7_GEN; x++)
+		satir[x] = renk[x * 8 / K7_GEN];
+	for (y = 0; y < K7_YUK; y++)
+		memcpy_toio(k->tampon + (size_t)y * 2160, satir, 2160);
+	kfree(satir);
+	wmb();
+}
+
+/* uygula: 0 tamam; 1 = hiçbir yazma olmadı (geri gerekmez); < 0 hata (geri alınır) */
+static int k7b_uygula(struct k7 *k, const struct k7_io *io, int *pm)
+{
+	const char *t = k->dn_tur;
+	int r;
+
+	if (!strcmp(t, "a1") || !strcmp(t, "a2")) {
+		if (k7b_bekci_s(k))
+			return 1;
+		if (t[1] == '2') {
+			r = kk_lm_deney(0);
+			dev_info(k->dev, "kk: dss: a2: LM36274 kapat %s (%d)\n", r ? "HATA" : "tamam", r);
+			if (r)
+				return -70;
+		}
+		r = k7b_a1_uygula(io, &k->yazma, pm);
+		return r == -40 ? (t[1] == '2' ? -71 : 1) : r;
+	}
+	if (!strcmp(t, "b")) {
+		if (k7b_tablo_denetle(io, k7b_b_tablo, K7B_B_SAYI, 0))
+			return 1;
+		k7b_dolgu_565(k);
+		r = k7b_tablo_yaz(io, k7b_b_tablo, K7B_B_SAYI, 1, 0, &k->yazma);
+		return r == -59 ? 1 : r;
+	}
+	if (!strcmp(t, "c")) {
+		r = k7b_tablo_yaz(io, k7b_c_tablo, K7B_C_SAYI, 1, 1, &k->yazma);
+		return r == -59 ? 1 : r;
+	}
+	if (!strcmp(t, "d")) {
+		if (k7b_bekci_s(k))
+			return 1;
+		if (k7_rd(k, K7B_LDI_VRT0) != K7B_VRT0(K7B_VFP_60) || (k7_rd(k, K7B_DSI_VFP) & 0x3ff) != K7B_VFP_60) {
+			dev_warn(k->dev, "kk: dss: d: VRT0/VFP onyukleyici degeri degil; yazma yok\n");
+			return 1;
+		}
+		r = k7b_vfp_yaz(io, K7B_VFP_50, &k->yazma);
+		*pm = k7b_dcs_oku(io, 0x0a, &k->yazma);
+		dev_info(k->dev, "kk: dss: d 50 Hz: panel 0x0a = %d\n", *pm);
+		return r ? r : (*pm == K7B_PANEL_NORMAL ? 0 : -72);
+	}
+	return 1;
+}
+
+/* geri al: 0 tamam */
+static int k7b_geri_al(struct k7 *k, const struct k7_io *io, int *pm)
+{
+	const char *t = k->dn_tur;
+	int r = 0, r2;
+
+	if (t[0] == 'a') {
+		r = k7b_a1_geri(io, &k->yazma, pm);
+		if (t[1] == '2') {
+			r2 = kk_lm_deney(1);
+			dev_info(k->dev, "kk: dss: a2: LM36274 geri (1252) %s (%d)\n", r2 ? "HATA" : "tamam", r2);
+			if (!r)
+				r = r2 ? -73 : 0;
+		}
+	} else if (t[0] == 'b') {
+		r = k7b_tablo_yaz(io, k7b_b_tablo, K7B_B_SAYI, 0, 0, &k->yazma);
+		k7_tampon_doldur(k);
+	} else if (t[0] == 'c') {
+		r = k7b_tablo_yaz(io, k7b_c_tablo, K7B_C_SAYI, 0, 1, &k->yazma);
+	} else if (t[0] == 'd') {
+		r = k7b_vfp_yaz(io, K7B_VFP_60, &k->yazma);
+		*pm = k7b_dcs_oku(io, 0x0a, &k->yazma);
+		dev_info(k->dev, "kk: dss: d geri 60 Hz: panel 0x0a = %d\n", *pm);
+		if (!r && *pm != K7B_PANEL_NORMAL)
+			r = -74;
+	}
+	return r;
+}
+
+static int k7b_is(void *v)
+{
+	struct k7 *k = v;
+	struct k7_io io = k7_io_sablon;
+	struct k7b_pencere p = { 0 };
+	struct k7b_ist on = { 0 }, dny = { 0 }, dny2 = { 0 }, son = { 0 };
+	struct k7_durum d;
+	bool bitti = false;
+	int r = 1, rg = 0, ro = 0, pm = -1, pmg = -1, i, ib, vb;
+	u32 ints0 = 0, ints1 = 0;
+	char s1[64], s2[64], s3[64], s4[64];
+	long o1, o2, o3, sd, dl;
+
+	io.ctx = k;
+	dev_info(k->dev, "kk: dss: deney %s: sarj penceresi bekleniyor (<= 420 sn)\n", k->dn_tur);
+	for (i = 0; i < 420; i++) {
+		if (READ_ONCE(k->dn_iptal))
+			goto cik;
+		msleep(1000);
+		if (!k7b_ornek(&ib, &vb) && k7b_pencere_adim(&p, ib))
+			break;
+	}
+	if (i >= 420) {
+		scnprintf(k->dn_son, sizeof(k->dn_son), "tur=%s SONUC=pencere-yok (420 sn); yazma yok\n", k->dn_tur);
+		goto cik;
+	}
+	dev_info(k->dev, "kk: dss: deney %s: pencere basladi (ibat %d mA, vbat %d); 15 sn yerlesme + 40 sn on olcum\n",
+		 k->dn_tur, ib, vb);
+	if (k7b_ornekle(k, 15, 15, NULL, &bitti, false, 0) || k7b_ornekle(k, 40, 0, &on, &bitti, false, 0))
+		goto cik;
+
+	mutex_lock(&k->kilit);
+	r = k7_bekci(k);
+	if (!r) {
+		ints0 = k7_rd(k, K7_LDI0_INTS);
+		r = k7b_uygula(k, &io, &pm);
+		ints1 = k7_rd(k, K7_LDI0_INTS);
+	} else {
+		r = 1;
+	}
+	mutex_unlock(&k->kilit);
+	dev_info(k->dev, "kk: dss: deney %s UYGULA sonuc %d; LDI INTS 0x%08x -> 0x%08x (unflow %u -> %u); yazma %u\n",
+		 k->dn_tur, r, ints0, ints1, !!(ints0 & K7_BIT_UNFLOW), !!(ints1 & K7_BIT_UNFLOW), k->yazma);
+	if (r == 1) {
+		scnprintf(k->dn_son, sizeof(k->dn_son), "tur=%s SONUC=uygulanmadi (onkosul/bekci; yazma yok)\n", k->dn_tur);
+		goto cik;
+	}
+	if (!r && (ints1 & K7_BIT_UNFLOW) && !(ints0 & K7_BIT_UNFLOW))
+		r = -80;
+	if (!r) {
+		if (k->dn_tur[0] == 'd') {
+			ro = k7b_ornekle(k, 40, 8, &dny, &bitti, true, ints0);
+			if (!ro) {
+				mutex_lock(&k->kilit);
+				r = k7_bekci(k) ? -81 : k7b_vfp_yaz(&io, K7B_VFP_42, &k->yazma);
+				if (!r) {
+					pm = k7b_dcs_oku(&io, 0x0a, &k->yazma);
+					if (pm != K7B_PANEL_NORMAL)
+						r = -72;
+				}
+				mutex_unlock(&k->kilit);
+				dev_info(k->dev, "kk: dss: d 42 Hz: sonuc %d panel 0x0a = %d\n", r, pm);
+				if (!r)
+					ro = k7b_ornekle(k, 40, 8, &dny2, &bitti, true, ints0);
+			}
+		} else {
+			ro = k7b_ornekle(k, 90, 10, &dny, &bitti, true, ints0);
+		}
+	}
+
+	mutex_lock(&k->kilit);
+	rg = k7_bekci(k) ? -90 : k7b_geri_al(k, &io, &pmg);
+	if (!rg && k7_durum_log(k, "deney geri sonra", &d))
+		rg = -91;
+	if (rg)
+		k->kilitli = true;
+	mutex_unlock(&k->kilit);
+	dev_info(k->dev, "kk: dss: deney %s GERI sonuc %d%s; yazma %u\n", k->dn_tur, rg,
+		 rg ? " -> KILITLI (DUR: imaj 13'e don)" : "", k->yazma);
+	if (!rg && ro != -1)
+		k7b_ornekle(k, 40, 5, &son, &bitti, false, 0);
+
+	k7b_ozet(s1, sizeof(s1), "on", &on);
+	k7b_ozet(s2, sizeof(s2), k->dn_tur[0] == 'd' ? "d50" : "deney", &dny);
+	k7b_ozet(s3, sizeof(s3), "d42", &dny2);
+	k7b_ozet(s4, sizeof(s4), "son", &son);
+	k7b_ist_sonuc(&on, &o1, &sd);
+	k7b_ist_sonuc(&dny, &o2, &sd);
+	k7b_ist_sonuc(&son, &o3, &sd);
+	dl = (son.n && on.n && dny.n) ? o2 - (o1 + o3) / 2 : 0;
+	scnprintf(k->dn_son, sizeof(k->dn_son),
+		  "tur=%s SONUC uygula=%d olcum=%d geri=%d pencere=%s | %s %s %s %s mA | delta(deney-ort(on,son))=%s%ld.%ld mA | vbat %d->%d | unflow once %u | panel uygula=%d geri=%d | yazma=%u kilitli=%d\n",
+		  k->dn_tur, r, ro, rg, bitti ? "BITTI(olcum-supheli)" : "tamam", s1, s2, k->dn_tur[0] == 'd' ? s3 : "", s4,
+		  dl < 0 ? "-" : "", (dl < 0 ? -dl : dl) / 10, (dl < 0 ? -dl : dl) % 10,
+		  on.vbat_ilk, son.n ? son.vbat_son : dny.vbat_son, !!(ints0 & K7_BIT_UNFLOW), pm, pmg, k->yazma, k->kilitli);
+	dev_info(k->dev, "kk: dss: %s", k->dn_son);
+cik:
+	if (r == 1 || i >= 420 || READ_ONCE(k->dn_iptal))
+		dev_info(k->dev, "kk: dss: deney %s bitti (uygulanmadi ya da iptal; i=%d r=%d)\n", k->dn_tur, i, r);
+	WRITE_ONCE(k->dn_aktif, false);
+	return 0;
+}
+
+static ssize_t deney_store(struct device *dev, struct device_attribute *a, const char *buf, size_t n)
+{
+	struct k7 *k = dev_get_drvdata(dev);
+	static const char * const turler[] = { "a1", "a2", "b", "c", "d" };
+	struct task_struct *t;
+	int i, r = 0;
+
+	if (sysfs_streq(buf, "iptal")) {
+		WRITE_ONCE(k->dn_iptal, true);
+		return n;
+	}
+	for (i = 0; i < ARRAY_SIZE(turler); i++)
+		if (sysfs_streq(buf, turler[i]))
+			break;
+	if (i == ARRAY_SIZE(turler))
+		return -EINVAL;
+	mutex_lock(&k->kilit);
+	if (k->dn_aktif || k->cevrildi || k->kilitli || !k->tampon) {
+		r = -EBUSY;
+	} else {
+		strscpy(k->dn_tur, turler[i], sizeof(k->dn_tur));
+		k->dn_iptal = false;
+		k->dn_aktif = true;
+		t = kthread_run(k7b_is, k, "kk-dss-deney");
+		if (IS_ERR(t)) {
+			k->dn_aktif = false;
+			r = PTR_ERR(t);
+		}
+	}
+	mutex_unlock(&k->kilit);
+	dev_info(dev, "kk: dss: deney %s istegi: %d\n", turler[i], r);
+	return r ? r : n;
+}
+static DEVICE_ATTR_WO(deney);
+
+static ssize_t deney_durum_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct k7 *k = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "aktif=%d tur=%s iptal=%d | %s", READ_ONCE(k->dn_aktif), k->dn_tur, READ_ONCE(k->dn_iptal),
+			  k->dn_son[0] ? k->dn_son : "-\n");
+}
+static DEVICE_ATTR_RO(deney_durum);
+
+/* gpio4/gpio5 PL061: DIR/IS/IBE/IEV/IE/RIS/MIS + DATA (0x3fc); IC (0x41c) YAZILMAZ. Bekçi: PERSTAT1 b4/b5 = 1,
+ * PERRSTSTAT1 b4/b5 = 0 (G84 kk-ekran-teshis ile aynı). */
+static int k7b_gpio_oku(struct k7 *k, void __iomem *g, int bit, const char *ad, char *b, int o, int n)
+{
+	u32 st1 = readl(k->crg + 0x01c), rst1 = readl(k->crg + 0x074);
+
+	if (!g)
+		return o + scnprintf(b + o, n - o, "%s: eslenmedi\n", ad);
+	if (!(st1 & BIT(bit)) || (rst1 & BIT(bit)))
+		return o + scnprintf(b + o, n - o, "%s: OKUNMADI pclk=%u reset=%u\n", ad, !!(st1 & BIT(bit)), !!(rst1 & BIT(bit)));
+	return o + scnprintf(b + o, n - o, "%s: DATA=%02x DIR=%02x IS=%02x IBE=%02x IEV=%02x IE=%02x RIS=%02x MIS=%02x\n", ad,
+			     readl(g + 0x3fc) & 0xff, readl(g + 0x400) & 0xff, readl(g + 0x404) & 0xff, readl(g + 0x408) & 0xff,
+			     readl(g + 0x40c) & 0xff, readl(g + 0x410) & 0xff, readl(g + 0x414) & 0xff, readl(g + 0x418) & 0xff);
+}
+
+static ssize_t gpio_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct k7 *k = dev_get_drvdata(dev);
+	int o;
+
+	o = k7b_gpio_oku(k, k->gpio4, 4, "gpio4", buf, 0, PAGE_SIZE);
+	o = k7b_gpio_oku(k, k->gpio5, 5, "gpio5", buf, o, PAGE_SIZE);
+	dev_info(dev, "kk: dss: gpio salt okuma:\n%s", buf);
+	return o;
+}
+static DEVICE_ATTR_RO(gpio);
+#endif
+
+static struct attribute *k7_attrs[] = { &dev_attr_durum.attr, &dev_attr_cevir.attr, &dev_attr_geri.attr,
+#if K7_DENEY
+	&dev_attr_deney.attr, &dev_attr_deney_durum.attr, &dev_attr_gpio.attr,
+#endif
+	NULL };
 ATTRIBUTE_GROUPS(k7);
 
 /* ---- DRM iskeleti (kayıtsız) ---- */
@@ -338,6 +701,10 @@ static int k7_probe(struct platform_device *pdev)
 	if (!k->dss || !k->crg || !k->media1)
 		return dev_err_probe(dev, -EINVAL, "kk: dss: reg dss/crg/media1 eksik ya da kucuk\n");
 
+#if K7_DENEY
+	k->gpio4 = k7_map(pdev, "gpio4", 0x420);	/* isteğe bağlı: yalnız salt okuma (sysfs gpio) */
+	k->gpio5 = k7_map(pdev, "gpio5", 0x420);
+#endif
 	rn = of_parse_phandle(dev->of_node, "memory-region", 0);
 	rmem = rn ? of_reserved_mem_lookup(rn) : NULL;
 	of_node_put(rn);
@@ -376,6 +743,15 @@ static void k7_remove(struct platform_device *pdev)
 {
 	struct k7 *k = platform_get_drvdata(pdev);
 
+#if K7_DENEY
+	{
+		int i;
+
+		WRITE_ONCE(k->dn_iptal, true);	/* iş parçacığı iptali görünce geri alır ve çıkar (<= ~2 sn) */
+		for (i = 0; i < 100 && READ_ONCE(k->dn_aktif); i++)
+			msleep(50);
+	}
+#endif
 	mutex_lock(&k->kilit);
 	if (k->cevrildi && !k->kilitli)
 		k7_cevir_calis(k, false);

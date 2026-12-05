@@ -947,6 +947,17 @@ config KK_GUC_TESHIS
 	  and power status show it accessible. Dumps at probe and once more
 	  after a delay. Not in device images unless approved.
 
+config KK_EKRAN_TESHIS
+	bool "Kara Kutu: read-only display takeover state dump (E2-1)"
+	depends on OF
+	help
+	  Kara Kutu (G84, E2-1): reads (never writes) the display state the
+	  bootloader left: clock/reset/power status, DSS blocks, DSI host,
+	  panel supply LDOs (through the PMIC regmap) and panel GPIO banks.
+	  Every block is read only after its power, isolation, reset and
+	  clock status show it accessible. DSS/DSI blocks are read only on
+	  an explicit sysfs trigger. Not in daily images.
+
 config KK_RESET_NEDENI
 	bool "Kara Kutu: read-only previous reset reason log (PMIC 0x1E1, SCTRL SCSYSSTAT)"
 	depends on OF && SPMI && MFD_SYSCON

@@ -73,6 +73,10 @@ struct dw_mipi_dsi_plat_data {
 	const struct dw_mipi_dsi_phy_ops *phy_ops;
 	const struct dw_mipi_dsi_host_ops *host_ops;
 
+	/* optional: route every host register access through the platform */
+	void (*io_write)(void *priv_data, u32 reg, u32 val);
+	u32 (*io_read)(void *priv_data, u32 reg);
+
 	void *priv_data;
 };
 

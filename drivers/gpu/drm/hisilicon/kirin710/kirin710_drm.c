@@ -275,6 +275,11 @@ static void k7d_crtc_enable(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	struct k7c_io io = k7d_io(k);
 
 	dev_info(k->dev, "kk: drm: ACMA: DBUF + LDI zamanlamasi, CRG DSI reset birak, panel gucu\n");
+	if (k7d_oku(k, K7C_DSS, K7C_LDI_CTRL) & 1) {
+		/* devralma: önyükleyicinin LDI'si akıyor; 4.9 açma sırasında LDI kapalıdır (deinit_ldi) */
+		dev_info(k->dev, "kk: drm: onyukleyici LDI acik -> once kapatilir (tek seferlik sonme)\n");
+		k7c_ldi_en(&io, 0);
+	}
 	k7c_ldi_kur(&io, &k7c_boe);
 	k7d_yaz(k, K7C_CRG, K7C_PERRSTDIS3, K7C_PRST_DSI0);
 	k7d_bekle_us(k, 1000);

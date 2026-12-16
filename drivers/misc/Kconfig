@@ -967,6 +967,15 @@ config KK_RESET_NEDENI
 	  and SCTRL SCSYSSTAT (0x004, through the SCTRL syscon regmap), and logs
 	  them. Writing SCSYSSTAT resets the SoC; this driver has no write path.
 
+config KK_TUS0
+	bool "Kara Kutu: read-only key and SIM-detect register dump (K0)"
+	depends on OF && SPMI && REGMAP
+	help
+	  Kara Kutu K0: on each read of /sys/kernel/kk_tus/dok, reads SCTRL
+	  clock gate status, the volume-key and SIM-detect PL061 banks (only
+	  when their clocks are on), the volume pad config and PMIC status/
+	  interrupt bytes. Nothing at boot, no write path. Test images only.
+
 config KK_I2C3_KAPI
 	bool "Kara Kutu: Kirin 710 i2c3 gate (G1-G4 read; session-triggered open)"
 	depends on OF && OF_IRQ && I2C_DESIGNWARE_PLATFORM

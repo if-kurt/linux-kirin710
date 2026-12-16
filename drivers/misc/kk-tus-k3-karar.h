@@ -57,11 +57,33 @@ static inline int kk_k3_saat_acik(unsigned int st, unsigned int ack, unsigned in
  * gpio28 bank (pclk_ao_gpio6): the 4.9 clock framework treats the gate as on when
  * its bit is set in the register at enable + 0x8 = SCPERCLKEN0 0x168
  * (hi3xxx_clkgate_is_enabled, hisi-clkgate.c); 4.9 never reads 0x16C for it.
- * G99 (4.9 read on the device): 0x16C b25 reads 0 while 4.9 uses the bank.
+ * G99: reading 0x16C under 4.9 was not possible; 0x168 accepted from the 4.9 source.
  */
 static inline int kk_k3_g28_acik(unsigned int st)
 {
 	return (st >> KK_K3_G28_BIT) & 1;
+}
+
+/*
+ * G101: before the first write to the gpio28 bank its PrimeCell identification is read
+ * (PeriphID0-3 0xFE0-0xFEC, PCellID0-3 0xFF0-0xFFC; low byte of each). The bank is used only
+ * if it is a PL061 as the AMBA bus matches it (id 0x00041061, mask 0x000fffff) and the
+ * PrimeCell id is 0xB105F00D; otherwise no further gpio28 access (K1 fallback).
+ */
+#define KK_K3_PL061_PID		0x00041061u
+#define KK_K3_PL061_PID_MASK	0x000fffffu
+#define KK_K3_PRIMECELL_CID	0xb105f00du
+#define KK_K3_PID0		0xfe0
+
+static inline unsigned int kk_k3_amba_kelime(const unsigned int r[4])
+{
+	return (r[0] & 0xff) | ((r[1] & 0xff) << 8) | ((r[2] & 0xff) << 16) | ((r[3] & 0xffu) << 24);
+}
+
+static inline int kk_k3_pl061_mi(const unsigned int pid[4], const unsigned int cid[4])
+{
+	return (kk_k3_amba_kelime(pid) & KK_K3_PL061_PID_MASK) == KK_K3_PL061_PID &&
+	       kk_k3_amba_kelime(cid) == KK_K3_PRIMECELL_CID;
 }
 
 /* PL061 data register through the address mask: only this pin's bit is read */

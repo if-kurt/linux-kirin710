@@ -69,6 +69,8 @@ struct kk_k3 {
 	struct kk_k3_firtina f_up, f_dn, f_pm;
 	unsigned int n_up, n_dn, n_pw, n_pm_irq, n_pm_bos, n_ic, n_w1c, n_yok;
 	unsigned int sc_ilk[4], sc_son[4], pm_ilk[4], saat_bekle_us;
+	unsigned int g28_pid[4], g28_cid[4];
+	int g28_kimlik;			/* -1 not read, 0 mismatch, 1 PL061 */
 	char neden[96];
 	struct kk_k3_yazma kayit[KK_K3_KAYIT];
 	unsigned int n_kayit;
@@ -372,6 +374,21 @@ static int kk_k3_baslat(struct kk_k3 *k)
 		goto yoklama;
 	}
 	dev_info(k->dev, "kk: tus: gpio28 saati acik (bekleme %u us)\n", k->saat_bekle_us);
+	/* G101: first gpio28 access = read-only PrimeCell id; no write before it matches */
+	if (k->sahte && k->senaryo == 4)
+		writel(0, k->g28 + KK_K3_PID0);
+	for (i = 0; i < 4; i++) {
+		k->g28_pid[i] = readl(k->g28 + KK_K3_PID0 + 4 * i) & 0xff;
+		k->g28_cid[i] = readl(k->g28 + KK_K3_PID0 + 0x10 + 4 * i) & 0xff;
+	}
+	k->g28_kimlik = kk_k3_pl061_mi(k->g28_pid, k->g28_cid);
+	dev_info(k->dev, "kk: tus: gpio28 kimlik pid=%08x cid=%08x -> %s\n", kk_k3_amba_kelime(k->g28_pid),
+		 kk_k3_amba_kelime(k->g28_cid), k->g28_kimlik ? "PL061" : "TUTMADI");
+	if (!k->g28_kimlik) {
+		dev_warn(k->dev, "kk: tus: gpio28 PL061 kimligi tutmadi -> gpio28'e baska erisim yok; guc K1 yoklama, VolDn yok\n");
+		scnprintf(k->neden, sizeof(k->neden), "gpio28 kimlik tutmadi");
+		goto yoklama;
+	}
 	k->g28_ok = true;
 
 	/* --- gpio28 bank: 4.9 probe, then our two pins --- */
@@ -491,6 +508,9 @@ static ssize_t durum_show(struct device *d, struct device_attribute *a, char *b)
 		       k->n_up, k->n_dn, k->n_pw, k->n_pm_irq, k->n_pm_bos, k->n_ic, k->n_w1c, k->n_yok, k->n_kayit);
 	n += scnprintf(b + n, PAGE_SIZE - n, "sctrl ilk 168=%08x 16c=%08x 1b8=%08x 1bc=%08x simdi 168=%08x 16c=%08x saat_bekle_us=%u\n",
 		       k->sc_ilk[0], k->sc_ilk[1], k->sc_ilk[2], k->sc_ilk[3], s[0], s[1], k->saat_bekle_us);
+	n += scnprintf(b + n, PAGE_SIZE - n, "g28_kimlik=%s pid=%08x cid=%08x\n",
+		       k->g28_kimlik < 0 ? "okunmadi" : (k->g28_kimlik ? "PL061" : "TUTMADI"),
+		       kk_k3_amba_kelime(k->g28_pid), kk_k3_amba_kelime(k->g28_cid));
 	if (k->g18_ok)
 		n += scnprintf(b + n, PAGE_SIZE - n, "g18 data=%02x dir=%02x is=%02x ibe=%02x iev=%02x ie=%02x ris=%02x mis=%02x\n",
 			       readl(k->g18 + 0x3fc) & 0xff, readl(k->g18 + KK_K3_GPIODIR) & 0xff,
@@ -631,6 +651,11 @@ static int kk_k3_sahte_kur(struct kk_k3 *k)
 	writel(0xff, k->g18 + 0x3fc);
 	writel(0x80, k->g28 + kk_k3_data_ofs(KK_K3_PIN_VOLDN));
 	writel(0xff, k->g28 + 0x3fc);
+	/* PL061 PrimeCell id (scenario 4 corrupts PeriphID0 before the read) */
+	for (i = 0; i < 4; i++) {
+		writel((KK_K3_PL061_PID >> (8 * i)) & 0xff, k->g28 + KK_K3_PID0 + 4 * i);
+		writel((KK_K3_PRIMECELL_CID >> (8 * i)) & 0xff, k->g28 + KK_K3_PID0 + 0x10 + 4 * i);
+	}
 	writel(KK_K3_IOCG_BEKLENEN, k->iocg + 0x800 + KK_K3_IOCG_VOLDN);
 	writel(KK_K3_IOCG_BEKLENEN, k->iocg + 0x800 + KK_K3_IOCG_VOLUP);
 	k->spm[KK_K3_PMIC_STATUS0] = 0x02;
@@ -708,6 +733,7 @@ static int kk_k3_probe(struct platform_device *p)
 	if (!k)
 		return -ENOMEM;
 	k->dev = dev;
+	k->g28_kimlik = -1;
 	mutex_init(&k->kilit);
 	spin_lock_init(&k->pl_kilit);
 	INIT_DELAYED_WORK(&k->dw_up, kk_k3_up_dw);

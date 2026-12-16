@@ -12,7 +12,8 @@
  * G48 (W11, yalnız DARALTIR): regmap'e .writeable_reg eklendi. Bu regmap üzerinden yazılabilen PMIC yazmaçları
  * YALNIZ 0x1E1 (HRST_REG13, reboot-mode; "reboot bootloader" dönüş yolu) ve 0x3E (W1 en_32k_bt, kk-sdio-kapi).
  * Başka her adrese regmap_write/update_bits -EIO döner (regmap.c _regmap_write -> regmap_writeable). Okumalar
- * değişmez. Tutarlılık: probe DT'deki reboot-mode "offset" değerinin listede olduğunu denetler; değilse (dönüş yolu
+ * değişmez. G98 (CONFIG_KK_TUS): + 0x18C/0x18D (PMIC IRQ maske) ve 0x19B/0x19C (IRQ durum, W1C) — yalnız kk-tus-k3
+ * güç tuşu kesmesi (4.9 hisi_pmic_spmi'nin aynı yazmaları). Tutarlılık: probe DT'deki reboot-mode "offset" değerinin listede olduğunu denetler; değilse (dönüş yolu
  * bozulmasın diye) kısıtsız regmap kurulur ve bu açıkça loglanır (= G47 davranışı).
  */
 #include <linux/mfd/syscon.h>
@@ -24,10 +25,21 @@
 
 #define KK_PMIC_HRST_REG13	0x1e1	/* reboot-mode (DT offset) */
 #define KK_PMIC_32K_BT		0x3e	/* W1 (kk-sdio-kapi) */
+#define KK_PMIC_IRQ_MASK0	0x18c	/* G98 kk-tus-k3 */
+#define KK_PMIC_IRQ_MASK1	0x18d
+#define KK_PMIC_IRQ0		0x19b
+#define KK_PMIC_IRQ1		0x19c
 
 static bool kk_spmi_yazilabilir(struct device *dev, unsigned int reg)
 {
-	return reg == KK_PMIC_HRST_REG13 || reg == KK_PMIC_32K_BT;
+	if (reg == KK_PMIC_HRST_REG13 || reg == KK_PMIC_32K_BT)
+		return true;
+#ifdef CONFIG_KK_TUS
+	/* G98 kk-tus-k3: power key IRQ mask/clear (4.9 hisi_pmic_spmi irq-mask-addr <0x18c 2>, irq-addr <0x19b 2>) */
+	if (reg == KK_PMIC_IRQ_MASK0 || reg == KK_PMIC_IRQ_MASK1 || reg == KK_PMIC_IRQ0 || reg == KK_PMIC_IRQ1)
+		return true;
+#endif
+	return false;
 }
 
 static const struct regmap_config kk_spmi_syscon_regmap = {

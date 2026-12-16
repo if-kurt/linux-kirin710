@@ -976,6 +976,26 @@ config KK_TUS0
 	  when their clocks are on), the volume pad config and PMIC status/
 	  interrupt bytes. Nothing at boot, no write path. Test images only.
 
+config KK_TUS
+	bool "Kara Kutu: power and volume keys as input events (K1-K3)"
+	depends on OF && SPMI && INPUT
+	select REGMAP
+	help
+	  Kara Kutu G98: KEY_POWER (PMIC hi6555v200 power key interrupt on
+	  gpio28 pin 1, or STATUS0 polling when the gpio28 bank clock is not
+	  acknowledged), KEY_VOLUMEUP (gpio18 pin 0) and KEY_VOLUMEDOWN
+	  (gpio28 pin 7). Writes only what the 4.9 kernel writes for the same
+	  function (bank clock gate, PL061 interrupt setup, PMIC power key
+	  mask/clear). Starts at boot only with KK_TUS_OTO; otherwise on
+	  writing 1 to the device's "ac" attribute.
+
+config KK_TUS_OTO
+	bool "Kara Kutu: start the key driver at boot"
+	depends on KK_TUS
+	help
+	  Without this the driver only registers the input device and waits
+	  for "1" written to its "ac" sysfs attribute (test images).
+
 config KK_I2C3_KAPI
 	bool "Kara Kutu: Kirin 710 i2c3 gate (G1-G4 read; session-triggered open)"
 	depends on OF && OF_IRQ && I2C_DESIGNWARE_PLATFORM

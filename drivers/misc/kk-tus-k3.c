@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Kara Kutu G98 (Ekran-2 K1-K3): power and volume keys as input events
+ * Kara Kutu G98/G99 (Ekran-2 K1-K3): power and volume keys as input events
  * (KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN) for the user-space screen policy.
  *
  * Hardware (K0 dump, G94): Vol Up = gpio18 pin 0, Vol Down = gpio28 pin 7
@@ -16,9 +16,10 @@
  *   - PMIC 0x18C/0x18D <- 0xff, 0x19B/0x19C <- 0xff (4.9 hisi_pmic_irq_prc),
  *     0x18C b7/b6 cleared (hisi_irq_unmask of the powerkey down/up irqs only),
  *     0x19B/0x19C <- pending (4.9 hisi_irq_handler write-1-to-clear).
- * Nothing else is written. The gpio28 bank is never touched unless both its
- * gate status (0x168 b25) and clock acknowledge (0x16C b25) bits are set
- * (a clock-off PL061 access is an SError). Without gpio28 the power key falls
+ * Nothing else is written. The gpio28 bank is never touched unless its gate
+ * status bit (0x168 b25) is set: the same test the 4.9 clock framework uses
+ * (0x16C b25 is not a clock acknowledge for this gate: it reads 0 while 4.9
+ * uses the bank; G99). A clock-off PL061 access is an SError. Without gpio28 the power key falls
  * back to polling PMIC STATUS0 b7 (K1, read only) and Vol Down is absent.
  * IRQ handlers are registered before any interrupt enable or PMIC unmask.
  * Long presses are not handled; the PMIC hardware reset stays as it is.
@@ -318,6 +319,9 @@ static int kk_k3_baslat(struct kk_k3 *k)
 	if (k->basladi)
 		return 0;
 	k->basladi = true;
+	/* fake mode: scenarios 0 and 3 start with the gpio28 gate off (0: it never turns on) */
+	if (k->sahte && (k->senaryo == 0 || k->senaryo == 3))
+		writel(readl(k->sc + KK_K3_SC_EN0_ST) & ~BIT(KK_K3_G28_BIT), k->sc + KK_K3_SC_EN0_ST);
 	kk_k3_sc_oku(k, k->sc_ilk);
 	for (i = 0; i < 4; i++)
 		k->pm_ilk[i] = kk_k3_pm_oku(k, (unsigned int[]){ KK_K3_PMIC_MASK0, KK_K3_PMIC_MASK1,
@@ -347,24 +351,24 @@ static int kk_k3_baslat(struct kk_k3 *k)
 		}
 	}
 
-	/* --- gpio28 clock: 4.9 clk enable of pclk_ao_gpio6 only if not acknowledged --- */
-	if (!kk_k3_saat_acik(k->sc_ilk[0], k->sc_ilk[1], KK_K3_G28_BIT)) {
+	/* --- gpio28 clock: 4.9 clk enable of pclk_ao_gpio6 only if its gate is off --- */
+	if (!kk_k3_g28_acik(k->sc_ilk[0])) {
 		writel(BIT(KK_K3_G28_BIT), k->sc + KK_K3_SC_EN0);
 		for (i = 0; i < 100; i++) {
 			udelay(10);
-			if (k->sahte && k->senaryo >= 1 && (readl(k->sc + KK_K3_SC_EN0) & BIT(KK_K3_G28_BIT)))
-				writel(readl(k->sc + KK_K3_SC_PERSTAT0) | BIT(KK_K3_G28_BIT), k->sc + KK_K3_SC_PERSTAT0);
-			if (kk_k3_saat_acik(readl(k->sc + KK_K3_SC_EN0_ST), readl(k->sc + KK_K3_SC_PERSTAT0), KK_K3_G28_BIT))
+			if (k->sahte && k->senaryo == 3 && (readl(k->sc + KK_K3_SC_EN0) & BIT(KK_K3_G28_BIT)))
+				writel(readl(k->sc + KK_K3_SC_EN0_ST) | BIT(KK_K3_G28_BIT), k->sc + KK_K3_SC_EN0_ST);
+			if (kk_k3_g28_acik(readl(k->sc + KK_K3_SC_EN0_ST)))
 				break;
 		}
 		k->saat_bekle_us = i * 10;
-		kk_k3_kaydet(k, "sctrl", 0x160, BIT(KK_K3_G28_BIT), readl(k->sc + KK_K3_SC_PERSTAT0));
+		kk_k3_kaydet(k, "sctrl", 0x160, BIT(KK_K3_G28_BIT), readl(k->sc + KK_K3_SC_EN0_ST));
 	}
 	kk_k3_sc_oku(k, k->sc_son);
-	if (!kk_k3_saat_acik(k->sc_son[0], k->sc_son[1], KK_K3_G28_BIT)) {
-		dev_warn(k->dev, "kk: tus: gpio28 saat onayi YOK (168 b25=%u 16c b25=%u) -> gpio28'e dokunulmadi; guc K1 yoklama, VolDn yok\n",
+	if (!kk_k3_g28_acik(k->sc_son[0])) {
+		dev_warn(k->dev, "kk: tus: gpio28 saati KAPALI (168 b25=%u 16c b25=%u) -> gpio28'e dokunulmadi; guc K1 yoklama, VolDn yok\n",
 			 (k->sc_son[0] >> 25) & 1, (k->sc_son[1] >> 25) & 1);
-		scnprintf(k->neden, sizeof(k->neden), "gpio28 saat onayi yok");
+		scnprintf(k->neden, sizeof(k->neden), "gpio28 saati kapali");
 		goto yoklama;
 	}
 	dev_info(k->dev, "kk: tus: gpio28 saati acik (bekleme %u us)\n", k->saat_bekle_us);
@@ -481,7 +485,7 @@ static ssize_t durum_show(struct device *d, struct device_attribute *a, char *b)
 	n += scnprintf(b + n, PAGE_SIZE - n,
 		       "basladi=%d volup=%d voldn=%d guc=%s g28_saat=%d basili up=%d dn=%d pw=%d\n",
 		       k->basladi, k->g18_ok, k->voldn_ok, k->k3_ok ? "K3" : (k->k1_yoklama ? "K1" : "yok"),
-		       kk_k3_saat_acik(s[0], s[1], KK_K3_G28_BIT), k->durum_up, k->durum_dn, k->durum_pw);
+		       kk_k3_g28_acik(s[0]), k->durum_up, k->durum_dn, k->durum_pw);
 	n += scnprintf(b + n, PAGE_SIZE - n,
 		       "sayac up=%u dn=%u pw=%u pmic_irq=%u pmic_bos=%u ic=%u w1c=%u yoklama=%u yazma_kayit=%u\n",
 		       k->n_up, k->n_dn, k->n_pw, k->n_pm_irq, k->n_pm_bos, k->n_ic, k->n_w1c, k->n_yok, k->n_kayit);
@@ -493,7 +497,7 @@ static ssize_t durum_show(struct device *d, struct device_attribute *a, char *b)
 			       readl(k->g18 + KK_K3_GPIOIS) & 0xff, readl(k->g18 + KK_K3_GPIOIBE) & 0xff,
 			       readl(k->g18 + KK_K3_GPIOIEV) & 0xff, readl(k->g18 + KK_K3_GPIOIE) & 0xff,
 			       readl(k->g18 + KK_K3_GPIORIS) & 0xff, readl(k->g18 + KK_K3_GPIOMIS) & 0xff);
-	if (k->g28_ok && kk_k3_saat_acik(s[0], s[1], KK_K3_G28_BIT))
+	if (k->g28_ok && kk_k3_g28_acik(s[0]))
 		n += scnprintf(b + n, PAGE_SIZE - n, "g28 data=%02x dir=%02x is=%02x ibe=%02x iev=%02x ie=%02x ris=%02x mis=%02x\n",
 			       readl(k->g28 + 0x3fc) & 0xff, readl(k->g28 + KK_K3_GPIODIR) & 0xff,
 			       readl(k->g28 + KK_K3_GPIOIS) & 0xff, readl(k->g28 + KK_K3_GPIOIBE) & 0xff,

@@ -53,6 +53,17 @@ static inline int kk_k3_saat_acik(unsigned int st, unsigned int ack, unsigned in
 	return ((st >> bit) & 1) && ((ack >> bit) & 1);
 }
 
+/*
+ * gpio28 bank (pclk_ao_gpio6): the 4.9 clock framework treats the gate as on when
+ * its bit is set in the register at enable + 0x8 = SCPERCLKEN0 0x168
+ * (hi3xxx_clkgate_is_enabled, hisi-clkgate.c); 4.9 never reads 0x16C for it.
+ * G99 (4.9 read on the device): 0x16C b25 reads 0 while 4.9 uses the bank.
+ */
+static inline int kk_k3_g28_acik(unsigned int st)
+{
+	return (st >> KK_K3_G28_BIT) & 1;
+}
+
 /* PL061 data register through the address mask: only this pin's bit is read */
 static inline unsigned int kk_k3_data_ofs(unsigned int pin)
 {

@@ -996,6 +996,28 @@ config KK_TUS_OTO
 	  Without this the driver only registers the input device and waits
 	  for "1" written to its "ac" sysfs attribute (test images).
 
+config KK_NVT
+	bool "Kara Kutu: Novatek NT36672A touch over SPI1 (input device)"
+	depends on OF && INPUT
+	default n
+	help
+	  Kara Kutu: Novatek NT36672A touch controller on SPI1 (PL022 driven
+	  directly, polled transfers) with the frames and timing of the 4.9
+	  vendor driver: identity, firmware state, then interrupt-driven
+	  153-byte point reads reported as a multi-touch (protocol B) input
+	  device. Nothing is touched at probe; "baslat" starts a session and
+	  "durdur" ends it (reset low, chip select low, SPI gate closed). No
+	  host command is sent and no firmware is loaded.
+
+config KK_NVT_TESHIS
+	bool "Kara Kutu: Novatek touch diagnostic interfaces"
+	depends on KK_NVT
+	default y
+	help
+	  Trial, raw read, timing and command diagnostic sysfs files of the
+	  touch driver (test images). The daily image leaves this off and
+	  keeps only baslat, durdur, b13, durum and dokunma.
+
 config KK_I2C3_KAPI
 	bool "Kara Kutu: Kirin 710 i2c3 gate (G1-G4 read; session-triggered open)"
 	depends on OF && OF_IRQ && I2C_DESIGNWARE_PLATFORM

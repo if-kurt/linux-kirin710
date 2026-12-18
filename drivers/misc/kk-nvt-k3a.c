@@ -2220,7 +2220,13 @@ static int kk_nvt_probe(struct platform_device *p)
 	}
 	/* G108 B4: the starting state is only read here; no write, no reset/CS/SPI traffic */
 	kk_nvt_ilk_oku(k);
-	dev_info(dev, "kk: nvt: probe (B13: baslat/durdur, input; B12: D1, 4.9 zamanlamasi + zaman/cift + oku; bilgi, irq, uzun, komut, dokun 4.9 kesme + 153 B + ham; tetik: dene)\n%s", k->ilk);
+#ifdef CONFIG_KK_NVT_TESHIS
+	dev_info(dev, "kk: nvt: probe (sysfs: durum baslat durdur b13 dokunma; teshis: ilk dene sonuclar bitir yazmalar1-5 cerceveler1-3 bilgi irq uzun komut dokun zaman oku dokun_ham; input %s)\n%s",
+		 k->g_in ? "kk-nvt-dokun" : "yok", k->ilk);
+#else
+	dev_info(dev, "kk: nvt: probe (sysfs: durum baslat durdur b13 dokunma; input %s)\n%s",
+		 k->g_in ? "kk-nvt-dokun" : "yok", k->ilk);
+#endif
 	return 0;
 }
 

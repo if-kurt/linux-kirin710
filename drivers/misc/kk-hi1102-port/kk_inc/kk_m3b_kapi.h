@@ -38,6 +38,8 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
           reddedilen (onayli BSSID degil / ilk sorgudan once hiz siniri), gonderim hatasi */
        KK_M3C_S_STA_SORGU, KK_M3C_S_STA_YANIT, KK_M3C_S_STA_ONBELLEK, KK_M3C_S_STA_ZAMAN, KK_M3C_S_STA_KISA,
        KK_M3C_S_STA_RED, KK_M3C_S_STA_HATA,
+       /* G118: cfg80211'e verilmeyip dusurulen yonetim cerceveleri (mgmt_stypes yok / wdev yok / kisa cerceve) */
+       KK_M3C_S_MGMT_DUSEN,
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
 int kk_m3c_sayac_yaz(char *b, int boy);

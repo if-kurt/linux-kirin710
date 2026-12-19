@@ -14,6 +14,9 @@ extern "C" {
 #include "oal_net.h"
 #include "oal_cfg80211.h"
 #include "oam_wdk.h"
+#ifdef CONFIG_KK_HI1102_M3C
+#include "kk_m3b_log.h"
+#endif
 
 #undef  THIS_FILE_ID
 #define THIS_FILE_ID OAM_FILE_ID_OAL_CFG80211_C
@@ -982,6 +985,24 @@ oal_uint32  oal_cfg80211_del_sta(oal_net_device_stru *pst_net_device,
 }
 
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,10,44))
+/* G118: dusurulen yonetim cercevesi: sayac (m3c_durum mgmt_dusen) + ilk 3 satir, sonra dakikada 1 (kimlik/adres basilmaz) */
+#ifdef CONFIG_KK_HI1102_M3C
+static struct kk_log_s kk_log_rx_mgmt;
+#endif
+static void kk_rx_mgmt_dusur(const char *neden, const oal_wireless_dev_stru *pst_wdev, oal_uint32 ul_len)
+{
+#ifdef CONFIG_KK_HI1102_M3C
+    int bast;
+
+    kk_m3c_say(KK_M3C_S_MGMT_DUSEN);
+    if (kk_log_izin(&kk_log_rx_mgmt, 3, KK_LOG_ARALIK_S, &bast))
+        printk(KERN_INFO "kk: m3b: rx_mgmt dusuruldu (%s): iftype %d, uzunluk %u (+%d satir bastirildi)\n",
+               neden, pst_wdev ? (int)pst_wdev->iftype : -1, (unsigned int)ul_len, bast);
+#endif
+}
+#endif
+
 oal_uint32 oal_cfg80211_rx_mgmt(oal_net_device_stru *pst_dev,
                                                     oal_int32               l_freq,
                                                     oal_uint8               uc_rssi,
@@ -998,7 +1019,20 @@ oal_uint32 oal_cfg80211_rx_mgmt(oal_net_device_stru *pst_dev,
     oal_wireless_dev_stru   *pst_wdev = OAL_PTR_NULL;
     oal_uint32               ul_ret;
     oal_bool_enum_uint8      uc_ret;
-    pst_wdev = pst_dev->ieee80211_ptr;
+    pst_wdev = pst_dev ? pst_dev->ieee80211_ptr : OAL_PTR_NULL;
+    /* G118: cfg80211_rx_mgmt_ext() wiphy->mgmt_stypes[iftype]'i denetlemeden okur; G55 M3b wiphy kisitlamasi
+     * mgmt_stypes'i NULL yapar (hicbir cerceve kaydedilemez) -> NULL + 0xa cokusu. Kayit olamayacagi icin cfg80211
+     * zaten false doner; burada ayni sonucu cokmeden veririz (cerceveyi cagiran serbest birakir). */
+    if (OAL_PTR_NULL == pst_wdev || OAL_PTR_NULL == pst_wdev->wiphy)
+    {
+        kk_rx_mgmt_dusur("wdev yok", OAL_PTR_NULL, ul_len);
+        return OAL_ERR_CODE_PTR_NULL;
+    }
+    if (OAL_PTR_NULL == pst_wdev->wiphy->mgmt_stypes || OAL_PTR_NULL == puc_buf || ul_len < sizeof(struct ieee80211_hdr_3addr))
+    {
+        kk_rx_mgmt_dusur(OAL_PTR_NULL == pst_wdev->wiphy->mgmt_stypes ? "mgmt_stypes yok" : "kisa cerceve", pst_wdev, ul_len);
+        return OAL_SUCC;
+    }
     uc_ret   = cfg80211_rx_mgmt(pst_wdev, l_freq, 0, puc_buf, ul_len, en_gfp);
     (OAL_TRUE == uc_ret) ? (ul_ret = OAL_SUCC) : (ul_ret = OAL_FAIL);
     return ul_ret;

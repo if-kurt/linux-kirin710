@@ -715,7 +715,8 @@ oal_uint32  wal_send_mgmt_to_host(frw_event_mem_stru *pst_event_mem)
     {
         //OAL_IO_PRINT("wal_send_mgmt_to_host::net_device_name:%s\r\n", pst_mgmt_frame->ac_name);
         OAM_WARNING_LOG2(pst_event->st_event_hdr.uc_vap_id, OAM_SF_ANY, "{wal_send_mgmt_to_host::fc[0x%04x], if_type[%d]!}\r\n",
-                        pst_ieee80211_mgmt->frame_control, pst_net_device->ieee80211_ptr->iftype);
+                        pst_ieee80211_mgmt->frame_control,
+                        pst_net_device->ieee80211_ptr ? pst_net_device->ieee80211_ptr->iftype : 0xFF);
         OAM_WARNING_LOG3(pst_event->st_event_hdr.uc_vap_id, OAM_SF_ANY, "{wal_send_mgmt_to_host::oal_cfg80211_rx_mgmt fail[%d]!len[%d], freq[%d]}\r\n",
                         ul_ret, us_len, l_freq);
         oal_free(puc_buf);

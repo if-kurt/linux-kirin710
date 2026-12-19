@@ -63,7 +63,7 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_CONNECT_YUTULDU] = "connect_yutuldu",
 	[KK_M3C_S_STA_SORGU] = "sta_sorgu", [KK_M3C_S_STA_YANIT] = "sta_yanit", [KK_M3C_S_STA_ONBELLEK] = "sta_onbellek",
 	[KK_M3C_S_STA_ZAMAN] = "sta_zaman_asimi", [KK_M3C_S_STA_KISA] = "sta_kisa", [KK_M3C_S_STA_RED] = "sta_red",
-	[KK_M3C_S_STA_HATA] = "sta_hata",
+	[KK_M3C_S_STA_HATA] = "sta_hata", [KK_M3C_S_MGMT_DUSEN] = "mgmt_dusen",
 };
 
 void kk_m3c_say(int i)

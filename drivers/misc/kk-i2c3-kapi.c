@@ -12,6 +12,8 @@
  *    loglanır ve sysfs "kapi" dosyasına "ac" yazılınca (oturumda, bir kez) G40 deseniyle SIRAYLA açılır:
  *    PEREN2 <- BIT(7), PERRSTDIS2 <- BIT(7), iomg <- 1. Her yazmadan sonra geri okuma; tutmazsa DUR (geri alma
  *    denenmez; reboot sıfırlar). Sonra G5 okunur ve i2c3 aygıtı oluşturulur.
+ * G118: CONFIG_KK_I2C3_ACILISTA_AC ile aynı açma yolu (kk_i3_ac) probe'da bir kez çağrılır (4.9 designware probe'u
+ *    gibi; ekran sürücüsü cpuidle kararından bağımsız her açılışta bağlanır). Yazma kümesi ve geri okuma aynı.
  * Bütün MMIO yazmaları tek işlevde (kk_i3_mmio_yaz) ve derlenmiş 4 girdilik beyaz listeyle (kk-s1-karar.h) sınırlı.
  * Fiziksel tabanlar derlenmiş sabitlerle karşılaştırılır; DT farklıysa hiçbir şey okunmaz.
  */
@@ -142,38 +144,52 @@ static ssize_t kapi_show(struct device *dev, struct device_attribute *a, char *b
 	return n;
 }
 
-static ssize_t kapi_store(struct device *dev, struct device_attribute *a, const char *buf, size_t len)
+/*
+ * G118: tek açma işlevi. Oturum tetiği (sysfs 'ac') ve CONFIG_KK_I2C3_ACILISTA_AC ile probe aynı yolu kullanır:
+ * taze okuma -> plan -> kk_i3_hazirla (aynı 4 girdilik beyaz liste, her yazmadan sonra geri okuma, tutmazsa DUR)
+ * -> kk_i3_olustur. Tek seferlik: başarısızlıkta yeniden denenmez. Çağıran k->kilit'i tutar.
+ */
+static int kk_i3_ac(struct kk_i3 *k, const char *kaynak)
 {
-	struct kk_i3 *k = dev_get_drvdata(dev);
 	struct kk_i3_io io = { .ctx = k, .rd = kk_i3_rd, .wr = kk_i3_mmio_yaz, .log = kk_i3_log };
 	struct kk_i3_oku o;
 	int r, plan;
 
-	if (!sysfs_streq(buf, "ac"))
-		return -EINVAL;
-	mutex_lock(&k->kilit);
 	if (k->durum != KK_KAPI_BEKLIYOR) {
-		dev_info(dev, "kk: i2c3 kapi: 'ac' reddedildi (durum %s; tek seferlik)\n", kk_kapi_durum_ad[k->durum]);
-		mutex_unlock(&k->kilit);
+		dev_info(k->dev, "kk: i2c3 kapi: 'ac' (%s) reddedildi (durum %s; tek seferlik)\n", kaynak,
+			 kk_kapi_durum_ad[k->durum]);
 		return -EPERM;
 	}
 	k->durum = KK_KAPI_DUR;		/* tek seferlik: başarısızlıkta yeniden denenmez */
 	kk_i3_oku(k, &o);		/* taze okuma: plan açılıştan beri değişmiş olabilir */
 	kk_i3_durum_log(k, &o, "ac once");
 	plan = kk_i3_plan(&o);
-	dev_info(dev, "kk: i2c3 kapi: 'ac' (oturum tetigi): taze plan %d (acilis plani %d)\n", plan, k->plan);
+	dev_info(k->dev, "kk: i2c3 kapi: 'ac' (%s): taze plan %d (acilis plani %d)\n", kaynak, plan, k->plan);
 	r = kk_i3_hazirla(&io, plan, &k->yazma);
 	kk_i3_oku(k, &o);
 	kk_i3_durum_log(k, &o, "ac sonra");
 	if (r) {
-		dev_warn(dev, "kk: i2c3 kapi: DUR (%d): %u yazma yapildi; i2c3 olusturulmadi\n", r, k->yazma);
-	} else {
-		r = kk_i3_olustur(k);
-		if (!r)
-			k->durum = KK_KAPI_HAZIR;
+		dev_warn(k->dev, "kk: i2c3 kapi: DUR (%d): %u yazma yapildi; i2c3 olusturulmadi\n", r, k->yazma);
+		return -EIO;
 	}
+	r = kk_i3_olustur(k);
+	if (r)
+		return -EIO;
+	k->durum = KK_KAPI_HAZIR;
+	return 0;
+}
+
+static ssize_t kapi_store(struct device *dev, struct device_attribute *a, const char *buf, size_t len)
+{
+	struct kk_i3 *k = dev_get_drvdata(dev);
+	int r;
+
+	if (!sysfs_streq(buf, "ac"))
+		return -EINVAL;
+	mutex_lock(&k->kilit);
+	r = kk_i3_ac(k, "oturum tetigi");
 	mutex_unlock(&k->kilit);
-	return r ? -EIO : len;
+	return r ? r : len;
 }
 static DEVICE_ATTR_RW(kapi);
 
@@ -220,7 +236,8 @@ static int kk_i3_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-	dev_info(dev, "kk: i2c3 kapi: basladi (MMIO beyaz listesi 4 girdi: PEREN2/PERRSTDIS2 <- 0x80, iomg 0x700/0x704 <- 1; acilista yazma YOK)%s\n",
+	dev_info(dev, "kk: i2c3 kapi: basladi (MMIO beyaz listesi 4 girdi: PEREN2/PERRSTDIS2 <- 0x80, iomg 0x700/0x704 <- 1; %s)%s\n",
+		 IS_ENABLED(CONFIG_KK_I2C3_ACILISTA_AC) ? "acilista acar" : "acilista yazma YOK",
 		 IS_ENABLED(CONFIG_KK_S1_SAHTE) ? " [SAHTE tabanlara izin: yalniz QEMU]" : "");
 	kk_i3_oku(k, &o);
 	kk_i3_durum_log(k, &o, "acilis");
@@ -237,9 +254,16 @@ static int kk_i3_probe(struct platform_device *pdev)
 		return 0;
 	}
 	k->durum = KK_KAPI_BEKLIYOR;
-	dev_info(dev, "kk: i2c3 kapi: YAZMA GEREKIYOR (plan 0x%x:%s%s%s%s); acilista yazilmadi, oturumda sysfs 'kapi' <- 'ac' bekleniyor\n",
+	dev_info(dev, "kk: i2c3 kapi: YAZMA GEREKIYOR (plan 0x%x:%s%s%s%s); %s\n",
 		 k->plan, k->plan & KK_I3_P_SAAT ? " PEREN2<-0x80" : "", k->plan & KK_I3_P_RESET ? " PERRSTDIS2<-0x80" : "",
-		 k->plan & KK_I3_P_PMX0 ? " iomg700<-1" : "", k->plan & KK_I3_P_PMX1 ? " iomg704<-1" : "");
+		 k->plan & KK_I3_P_PMX0 ? " iomg700<-1" : "", k->plan & KK_I3_P_PMX1 ? " iomg704<-1" : "",
+		 IS_ENABLED(CONFIG_KK_I2C3_ACILISTA_AC) ? "acilista aciliyor (G118; 4.9 designware probe'u gibi)"
+						      : "acilista yazilmadi, oturumda sysfs 'kapi' <- 'ac' bekleniyor");
+	if (IS_ENABLED(CONFIG_KK_I2C3_ACILISTA_AC)) {
+		mutex_lock(&k->kilit);
+		kk_i3_ac(k, "acilis");
+		mutex_unlock(&k->kilit);
+	}
 	return 0;
 
 dt_hata:

@@ -1029,6 +1029,17 @@ config KK_I2C3_KAPI
 	  (user space, kk-idle-bekci A0) opens only i2c3's own clock/reset/pinmux
 	  bits (4-entry compiled whitelist, each at most once, read back).
 
+config KK_I2C3_ACILISTA_AC
+	bool "Kara Kutu: open the i2c3 gate at probe (G118)"
+	depends on KK_I2C3_KAPI
+	help
+	  Kara Kutu (G118): if the gate is closed at boot, open it once from
+	  probe through the same function, the same 4-entry whitelist and the
+	  same read-back checks as the sysfs "ac" trigger, so the LM36274 and
+	  kirin710-drm bind on every boot regardless of the cpuidle decision
+	  (4.9's designware probe enables the same clock/pinmux at boot).
+	  On any mismatch nothing more is written and i2c3 is not created.
+
 config KK_LM36274_KK
 	bool "Kara Kutu: LM36274 backlight reader + brightness-0 trigger (production)"
 	depends on I2C && OF

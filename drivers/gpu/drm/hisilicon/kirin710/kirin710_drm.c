@@ -1006,6 +1006,36 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 }
 static DEVICE_ATTR_RO(durum);
 
+/* G119: panel güç kipi okuması (MIPI DCS 0x0A get_power_mode): istek paketi + BTA + yanıt, ana hat DW MIPI DSI
+ * okuma yolu (mipi_dsi_dcs_get_power_mode). Panel kurulum sırasına dokunmaz; YALNIZ panel açıkken (DPMS 1 ya da
+ * devralınmış hat) ve DPMS geçişleriyle aynı kilit altında. Zaman aşımı DSI köprüsünde; hata sayılır.
+ * Bitler: 7 booster, 4 sleep out, 3 normal mode, 2 display on (MIPI DCS). */
+static unsigned int k7p_dcs_oku_n, k7p_dcs_hata_n;
+static int k7p_guc_kipi(u8 *m);	/* k7p tanımından sonra */
+static ssize_t panel_kip_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct k7d *k = dev_get_drvdata(dev);
+	u8 m = 0;
+	int r = -ENODEV;
+
+	mutex_lock(&k->tetik_kilit);
+	if (!k->askida) {
+		r = k7p_guc_kipi(&m);
+		if (r && r != -ENODEV)
+			k7p_dcs_hata_n++;
+		else if (!r)
+			k7p_dcs_oku_n++;
+	}
+	mutex_unlock(&k->tetik_kilit);
+	if (r == -ENODEV)
+		return sysfs_emit(buf, "okunmadi (panel kapali ya da yok) oku=%u hata=%u\n", k7p_dcs_oku_n, k7p_dcs_hata_n);
+	if (r)
+		return sysfs_emit(buf, "hata=%d oku=%u hata_say=%u\n", r, k7p_dcs_oku_n, k7p_dcs_hata_n);
+	return sysfs_emit(buf, "kip=0x%02x booster=%d uyku_cikis=%d normal=%d ekran_acik=%d oku=%u hata=%u\n", m,
+			  !!(m & 0x80), !!(m & 0x10), !!(m & 0x08), !!(m & 0x04), k7p_dcs_oku_n, k7p_dcs_hata_n);
+}
+static DEVICE_ATTR_RO(panel_kip);
+
 /* G90: vblank durumu (yalnız sayaçlar; yazmaç okuması yok) */
 static ssize_t vblank_show(struct device *dev, struct device_attribute *a, char *buf)
 {
@@ -1019,7 +1049,7 @@ static DEVICE_ATTR_RO(vblank);
 
 static struct attribute *k7d_attrs[] = { &dev_attr_kur.attr, &dev_attr_dpms.attr, &dev_attr_desen.attr,
 					 &dev_attr_durum.attr, &dev_attr_uyanma_parlaklik.attr, &dev_attr_kare_al.attr,
-					 &dev_attr_vblank.attr, NULL };
+					 &dev_attr_vblank.attr, &dev_attr_panel_kip.attr, NULL };
 static struct bin_attribute *k7d_bin_attrs[] = { &bin_attr_kare, NULL };
 static const struct attribute_group k7d_group = { .attrs = k7d_attrs, .bin_attrs = k7d_bin_attrs };
 __ATTRIBUTE_GROUPS(k7d);
@@ -1266,6 +1296,13 @@ struct k7p {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 };
+static struct k7p *k7p_tek;	/* G119: DCS durum okuması (tek örnek) */
+static int k7p_guc_kipi(u8 *m)
+{
+	struct k7p *p = READ_ONCE(k7p_tek);
+
+	return p ? mipi_dsi_dcs_get_power_mode(p->dsi, m) : -ENODEV;
+}
 
 static const struct drm_display_mode k7p_mod = {
 	.clock = 192000,
@@ -1362,6 +1399,7 @@ static int k7p_probe(struct mipi_dsi_device *d)
 		return -ENOMEM;
 	k->dsi = d;
 	mipi_dsi_set_drvdata(d, k);
+	WRITE_ONCE(k7p_tek, k);
 	d->lanes = 4;
 	d->format = MIPI_DSI_FMT_RGB888;
 	d->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST | MIPI_DSI_MODE_LPM;	/* EOT açık, sürekli saat */

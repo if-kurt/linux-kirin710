@@ -13,7 +13,7 @@ Türkçe özet: Huawei P30 Lite (Kirin 710) kartını başsız (ekransız) çal�
 | Device tree (`kirin710-huawei-marie*.dts`) | boots; base plus P1 (power saving), M1 (Wi-Fi) and combined variants |
 | eMMC (DesignWare MSHC, HS200) | read works; the root filesystem is mounted read-write on the userdata partition; the block-layer write gate covers that whole partition, a kernel runaway-write guard closes it for the rest of the boot, and writes anywhere else stay blocked |
 | USB2 (DWC3 wrapper) | works as a gadget (USB NCM networking) |
-| Charging / battery | hi6523 charge-enable policy with a register allow-list, chip watchdog feed, low-battery protection |
+| Charging / battery | hi6523 charge-enable policy with a register allow-list, chip watchdog feed, low-battery protection. Since daily image 20 the kernel defines two charge modes and user space only selects one (sysfs `sarj/kip`: `sunucu` keeps the battery at a resting voltage of 3844-3929 mV for long life on mains, `mobil` charges to 4225-4284 mV, roughly 90-95 %); a band can only be narrowed inside the selected mode, never widened, and the charge voltage limit, charge and input current limits, temperature cut-off and watchdog stay unchanged (no new register writes). The coulomb counters are read in the vendor 4.9 order (read only) and give `yuzde` (percent) and `kalan_mah` (remaining charge), anchored to the resting open-circuit voltage |
 | Sensors / thermal fuse | battery and SoC temperature log; fuse stops charging and reboots to the bootloader |
 | Watchdog (SP805) | `irq-is-reset` mode, write allow-list |
 | Reboot mode | reboot reason through the PMIC syscon (reboot-mode) |

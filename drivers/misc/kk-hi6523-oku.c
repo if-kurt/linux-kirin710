@@ -210,6 +210,11 @@ static int kk_d_pil(void *ctx, int *vbat_mv, int *ibat_ma, int *pil_mc, bool *ge
 {
 	return kk_sensor_pil(vbat_mv, ibat_ma, pil_mc, gecerli);
 }
+
+static int kk_d_cc(void *ctx, u32 *cl_out, u32 *cl_in)
+{
+	return kk_sensor_coul_cc(cl_out, cl_in);
+}
 #endif
 
 static int kk_probe(struct i2c_client *c)
@@ -234,7 +239,8 @@ static int kk_probe(struct i2c_client *c)
 #if IS_ENABLED(CONFIG_KK_SARJ_POLITIKA)
 	if (of_property_read_bool(c->dev.of_node, "karakutu,sarj-politika")) {
 		struct kk_sarj_arka a = { .ad = "hi6523 i2c6 0x6B", .ctx = c, .oku = kk_d_oku, .chg0_yaz = kk_d_chg0_yaz,
-					  .wdt_yaz = kk_d_wdt_yaz, .besle_yaz = kk_d_besle_yaz, .pil = kk_d_pil };
+					  .wdt_yaz = kk_d_wdt_yaz, .besle_yaz = kk_d_besle_yaz, .pil = kk_d_pil,
+					  .cc = kk_d_cc };
 
 		h->s = kk_sarj_baslat(&c->dev, &a);
 		if (IS_ERR(h->s)) {

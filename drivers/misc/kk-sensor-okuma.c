@@ -502,6 +502,63 @@ int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli)
 }
 EXPORT_SYMBOL_GPL(kk_sensor_pil);
 
+/* G123: coul donanım sayacı (saf okuma). 4.9 hi6xxx_coul_calculate_cc_uah (hisi_hi6xxx_coul.c:645-646) CL_IN_BASE
+ * ve CL_OUT_BASE'i 4'er bayt, kilitsiz ve dondurmasız, bayt bayt (hisi_pmic_array_read) okur; burada aynı
+ * 0x2D8-0x2DB (CL_OUT) ve 0x2DC-0x2DF (CL_IN) adresleri, yalnız regmap okuması. Yazma yok. Sayaç okuma sırasında
+ * artabildiğinden ve bayt bayt okuma yırtılabileceğinden (bayt 1+ taşması >= 65536 LSB sapma) iki ardışık okuma
+ * alınır; ikincisi birincisinden küçük olmayan ve en çok KK_CC_YIRTIK LSB büyük olmalı (aksi: en çok 3 deneme,
+ * sonra -EAGAIN). Dönen değer ikinci okumadır. */
+#define KK_CC_YIRTIK		4096
+#define PMIC_CL_OUT_0		0x2D8
+#define PMIC_CL_IN_0		0x2DC
+
+static int kk_cc_oku32(struct kk_sensor *k, u32 reg, u32 *v)
+{
+	u32 b, o = 0;
+	int i, r = 0;
+
+	if (reg != PMIC_CL_OUT_0 && reg != PMIC_CL_IN_0)	/* adres beyaz listesi: yalnız 0x2D8 ve 0x2DC (+3 bayt) */
+		return -EINVAL;
+	for (i = 0; i < 4 && !r; i++) {
+		r = regmap_read(k->pmic, reg + i, &b);
+		o |= (b & 0xff) << (8 * i);
+	}
+	if (!r)
+		*v = o;
+	return r;
+}
+
+int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in)
+{
+	struct kk_sensor *k = READ_ONCE(kk_sensor_tek);
+	u32 o1, i1, o2, i2;
+	int r, t;
+
+	if (!k)
+		return -ENODEV;
+	r = kk_pmic_bul(k);
+	if (r)
+		return r;
+	for (t = 0; t < 3; t++) {
+		r = kk_cc_oku32(k, PMIC_CL_OUT_0, &o1);
+		if (!r)
+			r = kk_cc_oku32(k, PMIC_CL_IN_0, &i1);
+		if (!r)
+			r = kk_cc_oku32(k, PMIC_CL_OUT_0, &o2);
+		if (!r)
+			r = kk_cc_oku32(k, PMIC_CL_IN_0, &i2);
+		if (r)
+			return r;
+		if ((u32)(o2 - o1) <= KK_CC_YIRTIK && (u32)(i2 - i1) <= KK_CC_YIRTIK) {
+			*cl_out = o2;
+			*cl_in = i2;
+			return 0;
+		}
+	}
+	return -EAGAIN;
+}
+EXPORT_SYMBOL_GPL(kk_sensor_coul_cc);
+
 /* ---------------- sigorta ---------------- */
 
 static void kk_sigorta_at(struct kk_sensor *k, const char *neden)

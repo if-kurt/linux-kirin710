@@ -25,6 +25,9 @@ struct kk_sarj_arka {
 	int (*besle_yaz)(void *ctx, u8 val);
 	/* pil girdileri (yalnız politika): vbat (mV), ibat (mA, + = deşarj), pil sıcaklığı (m°C), geçerlilik */
 	int (*pil)(void *ctx, int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
+	/* G123: coul donanım sayacı (CL_OUT 0x2D8, CL_IN 0x2DC; saf okuma; ham 32 bit). Yoksa NULL; yalnız tanı için
+	 * (yuzde/kalan_mah ibat örneklerinin sayımıyla yapılır; sayaç cihazda doğrulanana kadar karşılaştırma amaçlı) */
+	int (*cc)(void *ctx, u32 *cl_out, u32 *cl_in);
 };
 
 struct kk_sarj;
@@ -43,8 +46,11 @@ static inline void kk_sarj_sigorta(unsigned int zaman_ms) { }
 /* G42: kk-sensor-okuma'dan pil girdileri (coul V/I SPMI okuması + önbellekteki HKADC pil sıcaklığı).
  * sic_gecerli: son geçerli sıcaklık okuması en çok 75 sn önce. 0 = başarılı. */
 int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
+/* G123: coul CC sayacı salt okuma (0x2D8-0x2DF; 4.9 hisi_hi6xxx_coul.c:645-646 ile aynı adresler, yırtık okuma denetimli) */
+int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in);
 #else
 static inline int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli) { return -ENODEV; }
+static inline int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in) { return -ENODEV; }
 #endif
 
 #if IS_ENABLED(CONFIG_KK_SARJ_TEST)

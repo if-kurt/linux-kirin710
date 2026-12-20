@@ -122,6 +122,8 @@ struct kk_sarj {
 	int vbat, ibat, pil_mc, ocv;
 	bool sic_gecerli, ocv_var;
 	u8 c0, c1, c2, b0, wdt;
+	int vbus;			/* G126: STATUS0 b7 buck_ok (1 VBUS var, 0 yok, -1 okunamadi) */
+	unsigned int n_s0_hata;
 	bool c0_bilinen;
 	unsigned int ardisik_okuma, ardisik_yazma, n_gecis, n_pencere, n_yazma, n_okuma_hata, n_yazma_hata;
 
@@ -585,6 +587,23 @@ static void kk_adim(struct kk_sarj *s)
 		r = s->a.oku(s->a.ctx, KK_HI_BUCK0, &s->b0);
 	if (!r)
 		r = s->a.oku(s->a.ctx, KK_HI_WDT, &s->wdt);
+	if (!r) {
+		/*
+		 * G126: güç algısı için STATUS0 (0x06) tek bayt okuma; yazma yok. 4.9 hi6523_get_charge_state
+		 * (hisi_scharger_v300.c:1461) olağan işleyişte aynı okumayı yapar; b7 = HI6523_CHG_BUCK_OK.
+		 * Okuma hatası politikayı etkilemez (yalnız vbus=-1 ve ayrı sayaç).
+		 */
+		u8 s0;
+
+		if (s->a.oku(s->a.ctx, KK_HI_STATUS0, &s0)) {
+			s->vbus = -1;
+			s->n_s0_hata++;
+		} else {
+			s->vbus = !!(s0 & BIT(7));
+		}
+	} else {
+		s->vbus = -1;
+	}
 	if (r) {
 		s->n_okuma_hata++;
 		s->ardisik_okuma++;
@@ -841,9 +860,9 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *at, char 
 	if (!s)
 		return -ENODEV;
 	mutex_lock(&s->kilit);
-	o = sysfs_emit(buf, "durum=%s%s%s dolduruyor=%u vbat=%d ibat=%d pil=%d%s ocv=%d CHG_EN=%u VTERM=%d ICHG=%d IIN=%d | bant %u-%u mV sicak/soguk %d/%d pencere(tam/kisa/bu)/dinlenme %u/%u/%u/%u sn yakin %u mV tik %u ms etkin=%u | gecis %u pencere %u yazma %u okuma_hata %u yazma_hata %u sigorta=%d | WDT=0x%02x besleme %u/%u sn (hata %u, pencerede %u, en uzun %u ms) wdt_kur %u dusus %u%s (arka uc %s)\n",
+	o = sysfs_emit(buf, "durum=%s%s%s dolduruyor=%u vbus=%d vbat=%d ibat=%d pil=%d%s ocv=%d CHG_EN=%u VTERM=%d ICHG=%d IIN=%d | bant %u-%u mV sicak/soguk %d/%d pencere(tam/kisa/bu)/dinlenme %u/%u/%u/%u sn yakin %u mV tik %u ms etkin=%u | gecis %u pencere %u yazma %u okuma_hata %u yazma_hata %u sigorta=%d | WDT=0x%02x besleme %u/%u sn (hata %u, pencerede %u, en uzun %u ms) wdt_kur %u dusus %u%s (arka uc %s)\n",
 		       kk_durum_ad[s->d], s->d == D_ENGEL ? ":" : "", s->d == D_ENGEL ? kk_engel_ad[s->e] : "",
-		       s->dolduruyor, s->vbat, s->ibat, s->pil_mc, s->sic_gecerli ? "" : "(gecersiz)",
+		       s->dolduruyor, s->vbus, s->vbat, s->ibat, s->pil_mc, s->sic_gecerli ? "" : "(gecersiz)",
 		       s->ocv_var ? s->ocv : -1, !!(s->c0 & KK_HI_CHG_EN), kk_hi_vterm_mv(s->c2), kk_hi_ichg_ma(s->c1),
 		       kk_hi_iin_ma(s->b0), s->alt_mv, s->ust_mv, s->sicak_mc, s->soguk_mc, s->pencere_sn,
 		       s->kisa_pencere_sn, s->bu_pencere_sn, s->dinlenme_sn, s->yakin_mv, s->tik_ms, s->etkin, s->n_gecis, s->n_pencere, s->n_yazma, s->n_okuma_hata,
@@ -1031,6 +1050,17 @@ static ssize_t yuzde_show(struct device *dev, struct device_attribute *at, char 
 }
 static DEVICE_ATTR_RO(yuzde);
 
+/* G126: VBUS (STATUS0 b7 buck_ok): 1 var, 0 yok, -1 bilinmiyor; son tikin degeri (okuma yok) */
+static ssize_t vbus_show(struct device *dev, struct device_attribute *at, char *buf)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+
+	if (!s)
+		return -ENODEV;
+	return sysfs_emit(buf, "%d\n", READ_ONCE(s->vbus));
+}
+static DEVICE_ATTR_RO(vbus);
+
 static ssize_t kalan_mah_show(struct device *dev, struct device_attribute *at, char *buf)
 {
 	struct kk_sarj *s = READ_ONCE(kk_tek);
@@ -1086,7 +1116,7 @@ static ssize_t kalan_ayrinti_show(struct device *dev, struct device_attribute *a
 static DEVICE_ATTR_RO(kalan_ayrinti);
 
 static struct attribute *kk_sarj_attrs[] = {
-	&dev_attr_kip.attr, &dev_attr_yuzde.attr, &dev_attr_kalan_mah.attr, &dev_attr_kapasite_mah.attr,
+	&dev_attr_kip.attr, &dev_attr_vbus.attr, &dev_attr_yuzde.attr, &dev_attr_kalan_mah.attr, &dev_attr_kapasite_mah.attr,
 	&dev_attr_kalan_ayrinti.attr,
 	&dev_attr_durum.attr, &dev_attr_ust_mv.attr, &dev_attr_alt_mv.attr, &dev_attr_sicak_mc.attr,
 	&dev_attr_soguk_mc.attr, &dev_attr_pencere_sn.attr, &dev_attr_dinlenme_sn.attr, &dev_attr_etkin.attr,
@@ -1119,6 +1149,7 @@ struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a)
 		return ERR_PTR(-ENOMEM);
 	s->dev = dev;
 	s->a = *a;
+	s->vbus = -1;	/* G126: ilk tikten once bilinmiyor */
 	mutex_init(&s->kilit);
 	init_completion(&s->sigorta_bitti);
 	INIT_WORK(&s->sigorta_isi, kk_sigorta_isi);

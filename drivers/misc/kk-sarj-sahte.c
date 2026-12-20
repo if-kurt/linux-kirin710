@@ -365,6 +365,7 @@ static int kk_probe(struct platform_device *pdev)
 	k->r[KK_HI_CHG2] = (12 << 3) | 5;
 	k->r[KK_HI_CHG0] = BIT(4) | (1 << 2);
 	k->r[KK_HI_STATUS1] = 0x03;
+	k->r[KK_HI_STATUS0] = 0x80;	/* G126: buck_ok (VBUS var) */
 	of_property_read_u32(dev->of_node, "karakutu,sahte-soc-yuzde", &v);
 	k->soc_uah = (s64)v * KK_FCC_MAH * 10;
 	k->olcek = 100;

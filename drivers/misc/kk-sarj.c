@@ -53,6 +53,38 @@ enum kk_engel { E_YOK, E_ETKIN_DEGIL, E_SIC_GECERSIZ, E_SICAK, E_PARAM, E_OKUMA,
 static const char * const kk_engel_ad[] = { "-", "etkin-degil", "sicaklik-gecersiz", "sicak", "parametre",
 					    "okuma-hatasi", "yazma-hatasi", "wdt-kurulamadi", "besleme-hatasi" };
 
+/* G123: şarj kipi. Profiller çekirdekte tanımlı; kullanıcı alanı yalnız kipi seçer (sysfs kip). Sunucu profili DT/test
+ * değerleridir (bugünkü davranış, birebir); mobil profili aşağıdaki sabit tablo. Kip içinde yalnız daraltma geçerli. */
+enum kk_kip { KIP_SUNUCU, KIP_MOBIL };
+static const char * const kk_kip_ad[] = { "sunucu", "mobil" };
+
+struct kk_profil { u32 alt_mv, ust_mv, vbat_tavan_mv, yakin_mv; };
+
+/* Mobil: alt = %90 (4225 mV), üst = %95 (4284 mV) (desaysony_3240_110k_4400_25, 25 °C). VTERM'e (4350) dokunulmaz.
+ * vbat tavanı 4340 = VTERM - 10 (VTERM'i aşmaz); mobilde yalnız akım düşmeye başlayınca (CV evresi) bitirir (kk_tavan_bitir).
+ * yakin 60 mV: tam pencere (1200 sn, <= 500 mA = <= 166,7 mAh = %5,06) 90-95 arası ~11,8 mV/% eğimde en çok ~60 mV'dur. */
+static const struct kk_profil kk_mobil = { .alt_mv = 4225, .ust_mv = 4284, .vbat_tavan_mv = 4340, .yakin_mv = 60 };
+
+/* G123: kalan enerji. OCV tablosu desaysony_3240_110k_4400_25 (25 °C; 4.9 pil profili; kk-sarj-sahte.c kk_ocv[] ile aynı).
+ * Kapasite = FCC 3291 mAh (son tam şarjda ölçülen; RECON G39); sıcaklık sütunu 25 °C yeter: şarj <= 42 °C'de çalışır ve
+ * OCV sıcaklık katsayısı küçüktür (bu aralıkta <= birkaç mV = orta bölgede <= ~%1). */
+static const struct { u8 p; u16 mv; } kk_ocv_tab[] = {
+	{ 0, 3200 }, { 1, 3358 }, { 2, 3447 }, { 3, 3510 }, { 4, 3563 }, { 5, 3607 }, { 10, 3666 },
+	{ 15, 3695 }, { 20, 3726 }, { 25, 3747 }, { 30, 3767 }, { 35, 3784 }, { 40, 3801 }, { 45, 3820 },
+	{ 50, 3844 }, { 55, 3875 }, { 60, 3918 }, { 65, 3966 }, { 70, 4012 }, { 75, 4060 }, { 80, 4112 },
+	{ 85, 4168 }, { 90, 4225 }, { 95, 4284 }, { 100, 4349 },
+};
+#define KK_KAP_MAH		3291	/* FCC */
+#define KK_R_MOHM		150	/* yük altı OCV tahmini için iç direnç varsayımı (cihazda ölçülmedi; DT ile ayarlanır) */
+#define KK_CAPA_ARA_SN		300	/* iki çapa arası en az (OCV gürültüsü sayımı sürekli ezmesin) */
+#define KK_TABAN_OCV_PM		10	/* dinlenik OCV çapası belirsizliği: %1,0 (binde 10) */
+#define KK_TABAN_YUK_PM		30	/* yük altı (IR düzeltmeli) çapa: %3,0 */
+#define KK_SAPMA_PM_SA		1	/* sayım sapması: %0,1/sa (~3,3 mA ofset; varsayım) */
+#define KK_YUK_CAPA_MAX_MA	400	/* yük altı çapa yalnız deşarjda ve <= 400 mA */
+#define KK_SAY_DT_MAX_MS	120000	/* tek aralıkta en çok bu kadar entegre edilir */
+#define KK_CC_ARA_SN		60	/* coul donanım sayacı tanı okuması aralığı */
+#define KK_TAPER_MA		50	/* mobil: şarj akımı ayar akımından bu kadar düştüyse CV evresi */
+
 #if IS_ENABLED(CONFIG_KK_SARJ_TEST)
 /* YALNIZ test imajı: cmdline kk_sarj.test_alt_mv=... (0 = DT/üretim değeri) */
 static unsigned int test_alt_mv, test_ust_mv, test_pencere_sn, test_dinlenme_sn;
@@ -98,6 +130,29 @@ struct kk_sarj {
 	bool wdt_izle, wdt_uyarildi, besleme_kes;
 	unsigned int n_besleme, n_besleme_hata, n_wdt_kur, n_dusus, p_besleme, p_besleme_azami_ms;
 	unsigned int ardisik_besleme;	/* pencereler arası; yalnız başarılı beslemede sıfırlanır */
+
+	/* G123: kip */
+	enum kk_kip kip;
+	struct kk_profil sunucu;	/* DT/test ile belirlenen sunucu profili (açılışta) */
+	unsigned int n_kip;
+
+	/* G123: kalan enerji (OCV çapası + coulomb sayımı) */
+	u32 kap_mah, r_mohm;
+	s64 kalan_mams;			/* mA*ms (3291 mAh = 3291*3600000); geçerli yalnız cap_var iken */
+	s64 kalan_capa_mams;		/* son çapadaki değer (sayım farkı için) */
+	bool cap_var;
+	u8 cap_tur;			/* 1 = dinlenik OCV, 2 = yük altı (IR düzeltmeli) OCV */
+	u32 cap_taban_pm;		/* çapanın belirsizliği (binde) */
+	unsigned long cap_t, son_capa;	/* jiffies */
+	unsigned int n_capa;
+	bool say_var;
+	unsigned long say_t;
+	int say_ibat;
+	/* coul donanım sayacı (yalnız tanı; sayım ibat entegrasyonuyla) */
+	bool cc_kapali, cc_dene, cc_var;
+	unsigned int cc_hata;
+	unsigned long cc_t;
+	u32 cc_o, cc_i, cc_o0, cc_i0;	/* ham CL_OUT / CL_IN; *0 = son çapadaki değer */
 };
 
 static struct kk_sarj *kk_tek;	/* sigorta için; tek örnek */
@@ -325,6 +380,162 @@ static void kk_sarj_baslat_pencere(struct kk_sarj *s, const char *neden, bool oc
 	kk_gec(s, D_SARJ, E_YOK, neden);
 }
 
+/* ---------------- G123: kalan enerji ---------------- */
+
+static s64 kk_kap_mams(struct kk_sarj *s)
+{
+	return (s64)s->kap_mah * 3600000;
+}
+
+/* OCV (mV) -> binde (0..1000); tablo doğrusal ara değerleme */
+static int kk_ocv_pm(int mv)
+{
+	int i;
+
+	if (mv <= kk_ocv_tab[0].mv)
+		return 0;
+	for (i = 1; i < ARRAY_SIZE(kk_ocv_tab); i++) {
+		if (mv <= kk_ocv_tab[i].mv) {
+			int p0 = kk_ocv_tab[i - 1].p * 10, p1 = kk_ocv_tab[i].p * 10;
+			int m0 = kk_ocv_tab[i - 1].mv, m1 = kk_ocv_tab[i].mv;
+
+			return p0 + (p1 - p0) * (mv - m0) / (m1 - m0);
+		}
+	}
+	return 1000;
+}
+
+static int kk_kalan_pm(struct kk_sarj *s)
+{
+	return (int)div64_s64(s->kalan_mams * 1000, kk_kap_mams(s));
+}
+
+/* belirsizlik (binde): çapa tabanı + sayım sapması; çapa yoksa 1000 */
+static unsigned int kk_belirsiz_pm(struct kk_sarj *s)
+{
+	if (!s->cap_var)
+		return 1000;
+	return s->cap_taban_pm + (unsigned int)div_u64((u64)jiffies_to_msecs(jiffies - s->cap_t) * KK_SAPMA_PM_SA, 3600000);
+}
+
+/* her başarılı pil okumasında: ibat (+ = deşarj) yamuk kuralıyla entegre edilir */
+static void kk_say(struct kk_sarj *s)
+{
+	unsigned long simdi = jiffies;
+
+	if (s->say_var && s->cap_var) {
+		u32 dt = min_t(u32, jiffies_to_msecs(simdi - s->say_t), KK_SAY_DT_MAX_MS);
+		s64 ort = div_s64((s64)s->say_ibat + s->ibat, 2);
+
+		s->kalan_mams = clamp_t(s64, s->kalan_mams - ort * dt, 0, kk_kap_mams(s));
+	}
+	s->say_t = simdi;
+	s->say_ibat = s->ibat;
+	s->say_var = true;
+}
+
+/* OCV çapası: dinlenik (|ibat| <= ocv_ibat) ya da yük altı (30 mA < deşarj <= 400 mA, vbat + ibat*R). Daha iyi bir tahmin
+ * varken (belirsizliği çapadan küçükse) uygulanmaz. Çağıran: şarj yok, dinlenme bitmiş (kk_adim). */
+static void kk_capa_dene(struct kk_sarj *s)
+{
+	bool dinlenik = abs(s->ibat) <= (int)s->ocv_ibat_ma;
+	unsigned int taban, bel;
+	int ocv, pm, eski_pm = -1;
+
+	if (s->n_capa && time_before(jiffies, s->son_capa + KK_CAPA_ARA_SN * HZ))
+		return;
+	if (dinlenik) {
+		ocv = s->vbat;
+		taban = KK_TABAN_OCV_PM;
+	} else if (s->ibat > 0 && s->ibat <= KK_YUK_CAPA_MAX_MA) {
+		ocv = s->vbat + s->ibat * (int)s->r_mohm / 1000;
+		taban = KK_TABAN_YUK_PM;
+	} else {
+		return;
+	}
+	bel = kk_belirsiz_pm(s);
+	if (s->cap_var && (dinlenik ? bel < taban : bel <= taban))
+		return;
+	if (s->cap_var)
+		eski_pm = kk_kalan_pm(s);
+	pm = kk_ocv_pm(ocv);
+	s->kalan_mams = s->kalan_capa_mams = div_s64((s64)s->kap_mah * 3600000 * pm, 1000);
+	s->cap_var = true;
+	s->cap_tur = dinlenik ? 1 : 2;
+	s->cap_taban_pm = taban;
+	s->cap_t = s->son_capa = jiffies;
+	s->n_capa++;
+	s->cc_o0 = s->cc_o;
+	s->cc_i0 = s->cc_i;
+	if (eski_pm < 0 || abs(eski_pm - pm) >= 20)
+		dev_info(s->dev, "kk: sarj: kalan: capa (%s) ocv=%d mV (vbat %d ibat %d) -> %%%d,%d (onceki %s; belirsizlik %%%u,%u)\n",
+			 dinlenik ? "dinlenik OCV" : "yuk alti OCV", ocv, s->vbat, s->ibat, pm / 10, pm % 10,
+			 eski_pm < 0 ? "yok" : "var", taban / 10, taban % 10);
+}
+
+/* coul donanım sayacı (CL_OUT 0x2D8, CL_IN 0x2DC): yalnız tanı; 60 sn'de bir salt okuma; 3 ardışık hatada kapanır */
+static void kk_cc_tani(struct kk_sarj *s)
+{
+	u32 o, i;
+	int r;
+
+	if (!s->a.cc || s->cc_kapali)
+		return;
+	if (s->cc_dene && time_before(jiffies, s->cc_t + KK_CC_ARA_SN * HZ))
+		return;
+	s->cc_dene = true;
+	s->cc_t = jiffies;
+	r = s->a.cc(s->a.ctx, &o, &i);
+	if (r) {
+		if (++s->cc_hata >= 3) {
+			s->cc_kapali = true;
+			dev_warn(s->dev, "kk: sarj: coul CC sayaci okunamadi (%d, 3 ardisik); tani kapatildi\n", r);
+		}
+		return;
+	}
+	s->cc_hata = 0;
+	if (!s->cc_var) {
+		s->cc_var = true;
+		s->cc_o0 = o;
+		s->cc_i0 = i;
+		dev_info(s->dev, "kk: sarj: coul CC sayaci okunuyor (tani): CL_OUT 0x%08x CL_IN 0x%08x\n", o, i);
+	}
+	s->cc_o = o;
+	s->cc_i = i;
+}
+
+/* yük altında "vbat <= alt" karşılaştırması: sunucuda ham vbat (G39/G40 aynen). Mobilde alt/üst bandı %5'lik olduğundan
+ * deşarj akımının iç direnç düşümü eklenir (R x ibat; yalnız deşarjda, düşüm en çok 100 mV): yoksa 400 mA yükte
+ * %95'te bile "alt altı" görünür ve pil sürekli doldurulurdu. */
+static int kk_yuk_vbat(struct kk_sarj *s)
+{
+	int dusum;
+
+	if (s->kip != KIP_MOBIL || s->ibat <= 0)
+		return s->vbat;
+	dusum = min_t(int, s->ibat * (int)s->r_mohm / 1000, 100);
+	return s->vbat + dusum;
+}
+
+/* şarj altında vbat tavanı: sunucu = vbat >= tavan (G39/G40 aynen). Mobil = vbat >= tavan (VTERM-10) VE akım ayar akımından
+ * >= 50 mA düşmüş (CC -> CV geçişi), ya da vbat >= çipin VTERM'i. CC evresinde IR düşümü vbat'ı tavanın üstüne itse bile
+ * (iç direnç bilinmiyor) şarj erken kesilmez. Mobilde ek olarak şarj altı OCV kestirimi (vbat - şarj akımı x R) üst eşiğe
+ * ulaştıysa biter: çipin VTERM'i 4400'e kadar olabildiğinden (4350 yerine) pil %95'in üstüne tek başına vbat tavanıyla
+ * çıkmasın. R yanlışsa hata yönü: R büyükse erken, küçükse biraz geç biter (sonra dinlenik OCV kararı verir). */
+static bool kk_tavan_bitir(struct kk_sarj *s)
+{
+	if (s->kip == KIP_MOBIL && s->ibat < 0 &&
+	    s->vbat + s->ibat * (int)s->r_mohm / 1000 >= (int)s->ust_mv)
+		return true;
+	if (s->vbat >= (int)s->vbat_tavan_mv) {
+		if (s->kip != KIP_MOBIL)
+			return true;
+		if (-s->ibat < kk_hi_ichg_ma(s->c1) - KK_TAPER_MA)
+			return true;
+	}
+	return s->kip == KIP_MOBIL && s->vbat >= kk_hi_vterm_mv(s->c2);
+}
+
 static void kk_karar(struct kk_sarj *s, const char *kaynak)
 {
 	char n[64];
@@ -358,8 +569,13 @@ static void kk_adim(struct kk_sarj *s)
 	}
 	/* girdiler */
 	r = s->a.pil(s->a.ctx, &s->vbat, &s->ibat, &s->pil_mc, &s->sic_gecerli);
-	if (r)
+	if (r) {
 		s->sic_gecerli = false;	/* girdi yoksa güvenli taraf: şarj kapalı */
+		s->say_var = false;	/* G123: boşluk entegre edilmez */
+	} else {
+		kk_say(s);
+		kk_cc_tani(s);
+	}
 	r = s->a.oku(s->a.ctx, KK_HI_CHG0, &s->c0);
 	if (!r)
 		r = s->a.oku(s->a.ctx, KK_HI_CHG1, &s->c1);
@@ -451,6 +667,10 @@ static void kk_adim(struct kk_sarj *s)
 		return;
 	}
 
+	/* G123: OCV çapası (şarj yok; boot'ta ya da dinlenme bittikten sonra) */
+	if (s->d == D_BEKLE || (s->d == D_DINLENME && (kk_gecti(s, s->dinlenme_sn) || !s->n_pencere)))
+		kk_capa_dene(s);
+
 	/* 3. durumlar */
 	switch (s->d) {
 	case D_DINLENME:
@@ -460,7 +680,7 @@ static void kk_adim(struct kk_sarj *s)
 			s->ocv = s->vbat;
 			s->ocv_var = true;
 			kk_karar(s, "dinlenme sonrasi");
-		} else if (s->vbat <= (int)s->alt_mv) {
+		} else if (kk_yuk_vbat(s) <= (int)s->alt_mv) {
 			s->dolduruyor = true;
 			kk_sarj_baslat_pencere(s, "yuk altinda vbat <= alt", false);
 		}
@@ -471,7 +691,7 @@ static void kk_adim(struct kk_sarj *s)
 			s->ocv_var = true;
 			if (s->ocv <= (int)s->alt_mv)
 				kk_karar(s, "bekleme");
-		} else if (s->vbat <= (int)s->alt_mv) {
+		} else if (kk_yuk_vbat(s) <= (int)s->alt_mv) {
 			s->dolduruyor = true;
 			kk_sarj_baslat_pencere(s, "yuk altinda vbat <= alt", false);
 		}
@@ -480,9 +700,15 @@ static void kk_adim(struct kk_sarj *s)
 		if (!param_ok) {
 			kk_kapat(s, "parametre sinir disi");
 			kk_gec(s, D_ENGEL, E_PARAM, "sarj sirasinda parametre sinir disi");
-		} else if (s->vbat >= (int)s->vbat_tavan_mv) {
+		} else if (kk_tavan_bitir(s)) {
 			kk_kapat(s, "vbat tavan");
-			kk_gec(s, D_DINLENME, E_YOK, "sarj altinda vbat tavana ulasti");
+			if (s->kip == KIP_MOBIL) {
+				/* mobil: CV evresine girildi (~%95); yeniden başlama OCV <= alt (%90) */
+				s->dolduruyor = false;
+				kk_gec(s, D_BEKLE, E_YOK, "mobil: sarj altinda vbat tavana ulasti (CV evresi); bitti");
+			} else {
+				kk_gec(s, D_DINLENME, E_YOK, "sarj altinda vbat tavana ulasti");
+			}
 		} else if (kk_gecti(s, s->bu_pencere_sn)) {
 			kk_kapat(s, "pencere bitti");
 			kk_gec(s, D_DINLENME, E_YOK, "pencere bitti");
@@ -734,7 +960,134 @@ static ssize_t test_besleme_kes_store(struct device *dev, struct device_attribut
 static DEVICE_ATTR_WO(test_besleme_kes);
 #endif
 
+/* G123: kip (sunucu | mobil). Profiller çekirdekte tanımlı; sayı yazarak bant genişletilemez. Kip değişince bant o kipin
+ * değerlerine döner; şarj açıksa kapatılır, durum DINLENME'ye alınır (taze OCV ile yeniden karar). */
+static ssize_t kip_show(struct device *dev, struct device_attribute *at, char *buf)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+
+	return s ? sysfs_emit(buf, "%s\n", kk_kip_ad[s->kip]) : -ENODEV;
+}
+
+static ssize_t kip_store(struct device *dev, struct device_attribute *at, const char *buf, size_t n)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	enum kk_kip yeni;
+	const struct kk_profil *p;
+
+	if (!s)
+		return -ENODEV;
+	if (sysfs_streq(buf, "sunucu"))
+		yeni = KIP_SUNUCU;
+	else if (sysfs_streq(buf, "mobil"))
+		yeni = KIP_MOBIL;
+	else
+		return -EINVAL;
+	mutex_lock(&s->kilit);
+	if (atomic_read(&s->sigorta)) {
+		mutex_unlock(&s->kilit);
+		return -EPERM;
+	}
+	if (yeni == s->kip) {
+		mutex_unlock(&s->kilit);
+		return n;
+	}
+	p = yeni == KIP_MOBIL ? &kk_mobil : &s->sunucu;
+	if (s->d == D_SARJ) {
+		if (kk_kapat(s, "kip degisti"))
+			kk_gec(s, D_ENGEL, E_YAZMA, "kip degisti; CHG_EN=0 yazilamadi");
+		else
+			kk_gec(s, D_DINLENME, E_YOK, "kip degisti");
+	} else if (s->d == D_BEKLE) {
+		kk_gec(s, D_DINLENME, E_YOK, "kip degisti");
+	}
+	dev_info(dev, "kk: sarj: kip %s -> %s: bant %u-%u -> %u-%u mV, vbat tavan %u -> %u mV, yakin %u -> %u mV\n",
+		 kk_kip_ad[s->kip], kk_kip_ad[yeni], s->alt_mv, s->ust_mv, p->alt_mv, p->ust_mv, s->vbat_tavan_mv,
+		 p->vbat_tavan_mv, s->yakin_mv, p->yakin_mv);
+	s->alt_mv = p->alt_mv;
+	s->ust_mv = p->ust_mv;
+	s->vbat_tavan_mv = p->vbat_tavan_mv;
+	s->yakin_mv = p->yakin_mv;
+	s->dolduruyor = false;
+	s->kip = yeni;
+	s->n_kip++;
+	mutex_unlock(&s->kilit);
+	return n;
+}
+static DEVICE_ATTR_RW(kip);
+
+/* yuzde (0-100) ve kalan_mah: çapa yoksa -1 */
+static ssize_t yuzde_show(struct device *dev, struct device_attribute *at, char *buf)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	int o;
+
+	if (!s)
+		return -ENODEV;
+	mutex_lock(&s->kilit);
+	o = sysfs_emit(buf, "%d\n", s->cap_var ? clamp((kk_kalan_pm(s) + 5) / 10, 0, 100) : -1);
+	mutex_unlock(&s->kilit);
+	return o;
+}
+static DEVICE_ATTR_RO(yuzde);
+
+static ssize_t kalan_mah_show(struct device *dev, struct device_attribute *at, char *buf)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	int o;
+
+	if (!s)
+		return -ENODEV;
+	mutex_lock(&s->kilit);
+	o = sysfs_emit(buf, "%d\n", s->cap_var ? (int)div_s64(s->kalan_mams, 3600000) : -1);
+	mutex_unlock(&s->kilit);
+	return o;
+}
+static DEVICE_ATTR_RO(kalan_mah);
+
+static ssize_t kapasite_mah_show(struct device *dev, struct device_attribute *at, char *buf)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+
+	return s ? sysfs_emit(buf, "%u\n", s->kap_mah) : -ENODEV;
+}
+static DEVICE_ATTR_RO(kapasite_mah);
+
+/* ayrıntı: kaynak, çapa yaşı, belirsizlik, çapadan beri sayım, coul donanım sayacı farkı (tanı; ham ve ~µAh) */
+static ssize_t kalan_ayrinti_show(struct device *dev, struct device_attribute *at, char *buf)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	unsigned int bel;
+	int o, pm;
+	u32 d_o, d_i;
+
+	if (!s)
+		return -ENODEV;
+	mutex_lock(&s->kilit);
+	if (!s->cap_var) {
+		o = sysfs_emit(buf, "bilinmiyor (capa yok: dinlenik ya da yuk alti OCV bekleniyor) kapasite_mah=%u kip=%s coul_cc=%s\n",
+			       s->kap_mah, kk_kip_ad[s->kip], s->cc_kapali ? "kapali" : (s->cc_var ? "okunuyor" : "yok"));
+		mutex_unlock(&s->kilit);
+		return o;
+	}
+	bel = kk_belirsiz_pm(s);
+	pm = kk_kalan_pm(s);
+	d_o = s->cc_o - s->cc_o0;
+	d_i = s->cc_i - s->cc_i0;
+	o = sysfs_emit(buf, "yuzde=%d,%d kalan_mah=%d kapasite_mah=%u kaynak=%s capa_yas_sn=%u capa=%u belirsizlik=%%%u,%u sayim_mah=%d (capadan beri; - = sarj) kip=%s | coul_cc=%s ham_fark out=%u in=%u yaklasik_net_uAh=%d (DCXO 143153, kalibrasyonsuz; tani)\n",
+		       pm / 10, pm % 10, (int)div_s64(s->kalan_mams, 3600000), s->kap_mah,
+		       s->cap_tur == 1 ? "dinlenik-ocv" : "yuk-alti-ocv", jiffies_to_msecs(jiffies - s->cap_t) / 1000, s->n_capa,
+		       bel / 10, bel % 10, (int)div_s64(s->kalan_capa_mams - s->kalan_mams, 3600000), kk_kip_ad[s->kip],
+		       s->cc_kapali ? "kapali" : (s->cc_var ? "okunuyor" : "yok"), d_o, d_i,
+		       (int)div_s64(((s64)d_o - (s64)d_i) * 143153, 10000000));
+	mutex_unlock(&s->kilit);
+	return o;
+}
+static DEVICE_ATTR_RO(kalan_ayrinti);
+
 static struct attribute *kk_sarj_attrs[] = {
+	&dev_attr_kip.attr, &dev_attr_yuzde.attr, &dev_attr_kalan_mah.attr, &dev_attr_kapasite_mah.attr,
+	&dev_attr_kalan_ayrinti.attr,
 	&dev_attr_durum.attr, &dev_attr_ust_mv.attr, &dev_attr_alt_mv.attr, &dev_attr_sicak_mc.attr,
 	&dev_attr_soguk_mc.attr, &dev_attr_pencere_sn.attr, &dev_attr_dinlenme_sn.attr, &dev_attr_etkin.attr,
 	&dev_attr_kisa_pencere_sn.attr, &dev_attr_yakin_mv.attr,
@@ -804,6 +1157,11 @@ struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a)
 		}
 	}
 #endif
+	s->sunucu = (struct kk_profil){ .alt_mv = s->alt_mv, .ust_mv = s->ust_mv, .vbat_tavan_mv = s->vbat_tavan_mv,
+				       .yakin_mv = s->yakin_mv };
+	s->kip = KIP_SUNUCU;
+	s->kap_mah = KK_KAP_MAH;
+	s->r_mohm = clamp_t(u32, kk_dt(dev, "karakutu,sarj-r-mohm", KK_R_MOHM), 20, 500);
 	s->etkin = true;
 	s->d = D_BASLA;
 	s->d_bas = jiffies;
@@ -820,6 +1178,9 @@ struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a)
 		 a->ad, s->alt_mv, s->ust_mv, s->pencere_sn, s->yakin_mv, s->kisa_pencere_sn, s->dinlenme_sn, s->tik_ms, s->sicak_mc, s->soguk_mc,
 		 s->ocv_ibat_ma, s->vbat_tavan_mv, KK_HI_VTERM_TAVAN, KK_HI_ICHG_TAVAN, KK_HI_IIN_TAVAN, s->besleme_sn, KK_KANCA_MS,
 		 IS_ENABLED(CONFIG_KK_SARJ_TEST) ? "; TEST IMAJI (test_besleme_kes var)" : "");
+	dev_info(dev, "kk: sarj: kip: %s (varsayilan); kipler cekirdekte tanimli: sunucu %u-%u mV, mobil %u-%u mV (tavan %u); yuzde/kalan_mah: kapasite %u mAh, OCV capasi + coulomb sayimi, R %u mOhm\n",
+		 kk_kip_ad[s->kip], s->sunucu.alt_mv, s->sunucu.ust_mv, kk_mobil.alt_mv, kk_mobil.ust_mv, kk_mobil.vbat_tavan_mv,
+		 s->kap_mah, s->r_mohm);
 	schedule_delayed_work(&s->tik, 0);
 	return s;
 }

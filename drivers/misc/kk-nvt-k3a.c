@@ -1691,8 +1691,8 @@ static int kk_nvt_dokun_is(void *v)
 
 		/* G116: finger down (or no interrupt) -> 20 ms; otherwise only the interrupt, 1 s safety poll */
 		bek = (k->g.maske || k->d_irq <= 0) ? KK_NVT_DOKUN_MS : KK_NVT_GUVEN_MS;
-		wait_event_timeout(k->d_kuyruk, READ_ONCE(k->d_bekleyen) || kthread_should_stop(),
-				   msecs_to_jiffies(bek));
+		wait_event_idle_timeout(k->d_kuyruk, READ_ONCE(k->d_bekleyen) || kthread_should_stop(),
+					msecs_to_jiffies(bek));
 		if (kthread_should_stop())
 			break;
 		kesme = READ_ONCE(k->d_bekleyen);

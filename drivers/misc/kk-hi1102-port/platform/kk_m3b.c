@@ -676,6 +676,15 @@ static u32 kk_dr(struct oal_sdio *s)
 
 /* K3: port'un oal_sdio_do_isr'ı GPIO/sdio irq yerine yoklamayla (A10 ile aynı aralık); 4.9 oal_gpio_rxdata_thread deseni.
  * G76 P: kip 1'de veri isleyen okumadan sonra uyumadan yeniden okur (ayni okuma; kilitler her okumada birakilir). */
+/* G124: msleep ile ayni sure, ama TASK_IDLE (yuk ortalamasina sayilmaz). kthread_stop uyandirirsa erken doner (dongu zaten durur). */
+static void kk_uyu_bos(unsigned int ms)
+{
+	long t = msecs_to_jiffies(ms) + 1;
+
+	while (t > 0 && !kthread_should_stop())
+		t = schedule_timeout_idle(t);
+}
+
 static int kk_yokla(void *v)
 {
 	struct oal_sdio *s = oal_get_sdio_default_handler();
@@ -759,7 +768,7 @@ static int kk_yokla(void *v)
 			atomic_inc(&kk_txb_uyku[karar - KK_YK_UYU_KISA]);	/* G80: TX beklerken secilen uyku */
 		if (kk_yk_bekleme(READ_ONCE(kk_m3b_yoklama_kip), kk_kes_hazir(), karar) == KK_YK_BEKLE_KESME) {
 			/* G81 kip 2: wake pini kesmesini bekle; yedek yoklama 100 ms */
-			long kalan = wait_event_timeout(kk_kes_wq, atomic_xchg(&kk_kes_bekleyen, 0) || kthread_should_stop() ||
+			long kalan = wait_event_idle_timeout(kk_kes_wq, atomic_xchg(&kk_kes_bekleyen, 0) || kthread_should_stop() ||
 							!kk_kes_hazir(), msecs_to_jiffies(KK_YK_BOS_MS));
 			if (kalan > 0 && kk_kes_hazir()) {
 				atomic_inc(&kk_kes_uyanma);
@@ -768,9 +777,9 @@ static int kk_yokla(void *v)
 				atomic_inc(&kk_kes_zaman_asimi);
 			}
 		} else if (karar == KK_YK_UYU_KISA) {
-			usleep_range(KK_YK_KISA_US, 2 * KK_YK_KISA_US);
+			usleep_idle_range(KK_YK_KISA_US, 2 * KK_YK_KISA_US);
 		} else {
-			msleep(karar == KK_YK_UYU_BOS ? KK_M3B_BOS_MS : KK_M3B_YOKLAMA_MS);
+			kk_uyu_bos(karar == KK_YK_UYU_BOS ? KK_M3B_BOS_MS : KK_M3B_YOKLAMA_MS);
 		}
 	}
 bitti:

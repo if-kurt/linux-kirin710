@@ -60,6 +60,9 @@ struct kk_sahte {
 	bool deney, chg_wdt_kurar, param_boz;
 	bool sic_gecerli;
 	unsigned int n_oku, n_yaz;
+	int cv;				/* G123: 1 = CV evresi modeli (şarj akımı VTERM'e göre azalır; ITERM altında 0) */
+	s64 cc_out_uah, cc_in_uah;	/* G123: coul donanım sayacı modeli (µAh) */
+	int cc_hatasi;
 };
 
 static int kk_ocv_mv(s64 soc_uah)
@@ -86,7 +89,20 @@ static void kk_iz_ekle(struct kk_sahte *k, u8 reg, u8 v, int r)
 
 static int kk_ibat(struct kk_sahte *k)
 {
-	return k->yuk_ma - ((k->r[KK_HI_CHG0] & KK_HI_CHG_EN) ? kk_hi_ichg_ma(k->r[KK_HI_CHG1]) : 0);
+	int ich = 0;
+
+	if (k->r[KK_HI_CHG0] & KK_HI_CHG_EN) {
+		ich = kk_hi_ichg_ma(k->r[KK_HI_CHG1]);
+		if (k->cv) {
+			/* G123: CV modeli: uç gerilimi VTERM'i aşamaz; akım (VTERM - OCV)/R'ye düşer; < ITERM (150 mA) = bitti */
+			int cvi = (kk_hi_vterm_mv(k->r[KK_HI_CHG2]) - kk_ocv_mv(k->soc_uah)) * 1000 / KK_R_MOHM;
+
+			ich = clamp(cvi, 0, ich);
+			if (ich < 150)
+				ich = 0;
+		}
+	}
+	return k->yuk_ma - ich;
 }
 
 static void kk_model(struct work_struct *w)
@@ -95,6 +111,15 @@ static void kk_model(struct work_struct *w)
 
 	mutex_lock(&k->kilit);
 	/* 1 sn * ölçek; ibat mA -> µAh: ibat * 1000 * sn / 3600 */
+	{
+		int ib = kk_ibat(k);
+		s64 duah = div_s64((s64)ib * 1000 * k->olcek, 3600);
+
+		if (duah > 0)
+			k->cc_out_uah += duah;	/* G123: coul sayacı: CL_OUT = deşarj, CL_IN = şarj */
+		else
+			k->cc_in_uah -= duah;
+	}
 	k->soc_uah -= div_s64((s64)kk_ibat(k) * 1000 * k->olcek, 3600);
 	k->soc_uah = clamp_t(s64, k->soc_uah, 0, (s64)KK_FCC_MAH * 1000);
 	if ((k->r[KK_HI_WDT] & 3) &&
@@ -210,6 +235,25 @@ static int kk_pil(void *ctx, int *vbat_mv, int *ibat_ma, int *pil_mc, bool *gece
 	return 0;
 }
 
+/* G123: coul CC sayacı modeli: reg = µAh * 1e7 / 143153 (4.9 hi6xxx DCXO dönüşümünün tersi) */
+static int kk_cc(void *ctx, u32 *cl_out, u32 *cl_in)
+{
+	struct kk_sahte *k = ctx;
+	int r = 0;
+
+	mutex_lock(&k->kilit);
+	if (k->cc_hatasi) {
+		if (k->cc_hatasi > 0)
+			k->cc_hatasi--;
+		r = -EIO;
+	} else {
+		*cl_out = (u32)div_s64(k->cc_out_uah * 10000000, 143153);
+		*cl_in = (u32)div_s64(k->cc_in_uah * 10000000, 143153);
+	}
+	mutex_unlock(&k->kilit);
+	return r;
+}
+
 /* ---------------- sysfs (yalnız sahte aygıt) ---------------- */
 
 static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *buf)
@@ -275,6 +319,8 @@ KK_AYAR(chg_en_zorla, k->r[KK_HI_CHG0] |= v ? KK_HI_CHG_EN : 0);
 KK_AYAR(wdt_yaz_hatasi, k->wdt_yaz_hatasi = v);
 KK_AYAR(wdt_tutmaz, k->wdt_tutmaz = v);
 KK_AYAR(besle_hatasi, k->besle_hatasi = v);
+KK_AYAR(cv_modeli, k->cv = v);			/* G123 */
+KK_AYAR(cc_hatasi, k->cc_hatasi = v);		/* G123 */
 /* çip watchdog Default modu benzetimi: CHG_EN ve WDT varsayılana döner; v=2 iken parametreler de bozulur */
 KK_AYAR(varsayilan, {
 	k->r[KK_HI_CHG0] = (k->r[KK_HI_CHG0] & ~KK_HI_CHG_EN) | (k->varsayilan_chg_en ? KK_HI_CHG_EN : 0);
@@ -292,6 +338,7 @@ static struct attribute *kk_attrs[] = {
 	&dev_attr_sic_gecerli.attr, &dev_attr_yuk_ma.attr, &dev_attr_soc_yuzde.attr, &dev_attr_vterm_mv.attr,
 	&dev_attr_ichg_ma.attr, &dev_attr_iin_kod.attr, &dev_attr_chg_en_zorla.attr, &dev_attr_varsayilan.attr,
 	&dev_attr_yazmalar.attr, &dev_attr_wdt_yaz_hatasi.attr, &dev_attr_wdt_tutmaz.attr, &dev_attr_besle_hatasi.attr,
+	&dev_attr_cv_modeli.attr, &dev_attr_cc_hatasi.attr,
 	NULL
 };
 static const struct attribute_group kk_grup = { .name = "sahte", .attrs = kk_attrs };
@@ -300,7 +347,8 @@ static int kk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct kk_sarj_arka a = { .ad = "SAHTE-hi6523 (QEMU)", .oku = kk_oku, .chg0_yaz = kk_chg0_yaz,
-				   .wdt_yaz = kk_wdt_yaz, .besle_yaz = kk_besle_yaz, .pil = kk_pil };
+				   .wdt_yaz = kk_wdt_yaz, .besle_yaz = kk_besle_yaz, .pil = kk_pil,
+				   .cc = kk_cc };
 	struct kk_sahte *k;
 	u32 v = 45;
 	int r;
@@ -321,6 +369,7 @@ static int kk_probe(struct platform_device *pdev)
 	k->soc_uah = (s64)v * KK_FCC_MAH * 10;
 	k->olcek = 100;
 	of_property_read_u32(dev->of_node, "karakutu,sahte-zaman-olcek", (u32 *)&k->olcek);
+	of_property_read_u32(dev->of_node, "karakutu,sahte-yuk-ma", (u32 *)&k->yuk_ma);	/* G123: açılışta yük */
 	of_property_read_u32(dev->of_node, "karakutu,sahte-varsayilan-chg-en", (u32 *)&k->varsayilan_chg_en);
 	v = 0;
 	of_property_read_u32(dev->of_node, "karakutu,sahte-wdt-kod", &v);

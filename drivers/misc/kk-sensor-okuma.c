@@ -540,13 +540,13 @@ int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in)
 	if (r)
 		return r;
 	for (t = 0; t < 3; t++) {
-		r = kk_cc_oku32(k, PMIC_CL_OUT_0, &o1);
+		r = kk_cc_oku32(k, PMIC_CL_IN_0, &i1);	/* 4.9 sirasi: once CL_IN, sonra CL_OUT */
 		if (!r)
-			r = kk_cc_oku32(k, PMIC_CL_IN_0, &i1);
-		if (!r)
-			r = kk_cc_oku32(k, PMIC_CL_OUT_0, &o2);
+			r = kk_cc_oku32(k, PMIC_CL_OUT_0, &o1);
 		if (!r)
 			r = kk_cc_oku32(k, PMIC_CL_IN_0, &i2);
+		if (!r)
+			r = kk_cc_oku32(k, PMIC_CL_OUT_0, &o2);
 		if (r)
 			return r;
 		if ((u32)(o2 - o1) <= KK_CC_YIRTIK && (u32)(i2 - i1) <= KK_CC_YIRTIK) {

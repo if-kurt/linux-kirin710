@@ -608,6 +608,27 @@ oal_uint32  hmac_user_del(mac_vap_stru *pst_mac_vap, hmac_user_stru *pst_hmac_us
         }
         pst_hmac_vap->uc_rx_ba_session_num = 0;
         pst_hmac_vap->uc_tx_ba_session_num = 0;
+        /*
+         * G124: rx BA LUT bitmapi (device) ayni yolda (hmac_ba_reset_rx_handle adim 3-4) sayacla birlikte birakilir;
+         * sayac sizdiginda LUT biti de sizar. G82 yalniz sayaci sifirliyordu -> ~32 yeniden baglanmadan sonra
+         * "ba lut index table full" ve AP ADDBA'si 37 ile reddedilir. Tek veri VAP'i (STA) varken AP esi silinince
+         * hicbir rx BA kalmaz: kalan bitler sizintidir -> 0 + kmsg. Yalniz host bitmapi; mesaj yok.
+         */
+        {
+            mac_device_stru *pst_dev = mac_res_get_dev(pst_mac_vap->uc_device_id);
+            oal_uint32 ul_i, ul_bit = 0;
+
+            if (OAL_PTR_NULL != pst_dev && pst_dev->uc_vap_num == 1)
+            {
+                for (ul_i = 0; ul_i < DMAC_BA_LUT_IDX_BMAP_LEN; ul_i++)
+                    ul_bit += hweight8(pst_dev->auc_rx_ba_lut_idx_table[ul_i]);
+                if (ul_bit)
+                {
+                    pr_info("kk: m3c: BA LUT sizintisi sifirlandi (%u bit)\n", ul_bit);
+                    OAL_MEMZERO(pst_dev->auc_rx_ba_lut_idx_table, DMAC_BA_LUT_IDX_BMAP_LEN);
+                }
+            }
+        }
     }
 #endif
 

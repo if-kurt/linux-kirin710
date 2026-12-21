@@ -255,17 +255,17 @@ static void kk_d_ilk(void)
  *   (4.9: custom cali sonrasi ikinci READY). G55'te yalniz READY vardi (cihazdaki Oops QEMU'da gorulmedi).
  * SCAN_REQ (WLAN_CTX/6) -> en cok 3 sahte BSS (WLAN_CRX/3 EVERY_SCAN_RESULT; SSID "kk-sahte-N", kanal 1/6/11) + SCAN_COMP (WLAN_CRX/4).
  * Kuyruk: her oge bir oncekinin ACK/FIFO okumasi bitip ext yeniden okununca sunulur. */
-static struct { u8 tur, vap, kanal, n; } kk_mq[8];
+static struct { u8 tur, vap, kanal, n; } kk_mq[16];
 static int kk_mq_bas, kk_mq_son, kk_mq_seq, kk_mq_tarama_n, kk_mq_sonuc_n;
 static bool kk_mq_kredi_bekliyor;
 static void kk_mq_ekle(u8 tur, u8 vap, u8 kanal, u8 n)
 {
-	if (kk_mq_son - kk_mq_bas >= 8)
+	if (kk_mq_son - kk_mq_bas >= 16)
 		return;
-	kk_mq[kk_mq_son % 8].tur = tur;
-	kk_mq[kk_mq_son % 8].vap = vap;
-	kk_mq[kk_mq_son % 8].kanal = kanal;
-	kk_mq[kk_mq_son % 8].n = n;
+	kk_mq[kk_mq_son % 16].tur = tur;
+	kk_mq[kk_mq_son % 16].vap = vap;
+	kk_mq[kk_mq_son % 16].kanal = kanal;
+	kk_mq[kk_mq_son % 16].n = n;
 	kk_mq_son++;
 }
 /* D2H HCC paketi: 5 B baslik + pad_hdr 1 + ext 58 (frw 3 + CB 19 + MAC basligi 36) = 64 B, yuk 64'ten */
@@ -310,6 +310,10 @@ static const u8 kk_w_rsn[22] = { 0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
 				 0x01, 0x00, 0x00, 0x0f, 0xac, 0x02, 0x00, 0x00 };
 static void kk_w_msg1(u8 vap);
 static int kk_w_durum;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+static u64 kk_p2p_roc_cookie;
+static int kk_p2p_vap_ac_n, kk_p2p_vap_kapa_n, kk_p2p_roc_n, kk_p2p_cancel_n, kk_p2p_prbreq_n;
+#endif
 #endif
 static void kk_mq_sun(void)
 {
@@ -323,7 +327,7 @@ static void kk_mq_sun(void)
 
 	if (kk_mq_bas == kk_mq_son || kk_s_d.int_bekliyor || kk_s_d.ack_bekliyor || kk_s_d.veri_bekliyor)
 		return;
-	t = kk_mq_bas++ % 8;
+	t = kk_mq_bas++ % 16;
 	switch (kk_mq[t].tur) {
 	case 4:		/* CREDIT_UPDATE (bit 11): host hi-priority kredisi (hcc_credit_update_callback) = large 5 */
 		kk_mq_kredi_bekliyor = false;
@@ -469,6 +473,43 @@ static void kk_mq_sun(void)
 		kk_d_sun(0x01, 0, x, (u8)(x / 32), 0);
 		return;
 	}
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+	case 9:		/* P2P ROC SCAN_COMP: status 0, cookie @8..15 (arm64 mac_scan_rsp_stru 16 B) */
+		memset(y, 0, 16);
+		put_unaligned_le64(kk_p2p_roc_cookie, y + 8);
+		x = kk_mq_paket(5, 4, kk_mq[t].vap, NULL, NULL, 0, y, 16);
+		SK("M3c: P2P D2H SCAN_COMP (vap %u, status 0, cookie %llu, xfer %u) sunuluyor",
+		   kk_mq[t].vap, kk_p2p_roc_cookie, x);
+		kk_d_sun(0x01, 0, x, (u8)(x / 32), 0);
+		return;
+	case 10: {	/* P2P sahte RX ProbeReq (SSID "DIRECT-" + WFA P2P IE): kayitsiz netdev -> wdev RX kaniti */
+		static const u8 p2p_ie[] = { 0xdd, 0x09, 0x50, 0x6f, 0x9a, 0x09, 0x02, 0x02, 0x00, 0x0a, 0x00 };
+		static const u8 peer[6] = { 0x02, 0x4b, 0x4b, 0x5a, 0x00, 0xaa };
+
+		memset(y, 0, sizeof(y));
+		y[0] = 0; y[1] = 7; memcpy(y + 2, "DIRECT-", 7); yl = 9;
+		y[yl++] = 1; y[yl++] = 8; memcpy(y + yl, hiz, 8); yl += 8;
+		memcpy(y + yl, p2p_ie, sizeof(p2p_ie)); yl += sizeof(p2p_ie);
+		mh[0] = 0x40;
+		memset(mh + 4, 0xff, 6);
+		memcpy(mh + 10, peer, 6);
+		memset(mh + 16, 0xff, 6);
+		f = 24 + yl;
+		cb[0] = kk_mq[t].vap & 0x1f;
+		cb[1] = 1;
+		cb[3] = 24;
+		cb[4] = f & 0xff;
+		cb[5] = f >> 8;
+		cb[6] = kk_mq[t].vap & 0x0f;
+		cb[7] = kk_mq[t].kanal;
+		x = kk_mq_paket(5, 1, kk_mq[t].vap, cb, mh, 24, y, yl);
+		kk_p2p_prbreq_n++;
+		SK("M3c: P2P D2H ProbeReq #%d (vap %u, kanal %u, cerceve %u B, xfer %u) sunuluyor",
+		   kk_p2p_prbreq_n, kk_mq[t].vap, kk_mq[t].kanal, f, x);
+		kk_d_sun(0x01, 0, x, (u8)(x / 32), 0);
+		return;
+	}
+#endif
 #endif
 	case 3:		/* SCAN_COMP: status 0, cookie 0 */
 		memset(y, 0, 16);
@@ -515,6 +556,32 @@ static void kk_mq_h2d_tek(const u8 *b, unsigned int n)
 	}
 	if (b[61] == 1 && b[62] == 2 && (p[0] | (p[1] << 8)) == 115 && n >= 69 && p[4] == 1 && kk_m3c_bssid[5] == 2 && !kk_w_durum)
 		kk_w_msg1(b[63] >> 4);
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+	if (b[61] == 1 && b[62] == 2 && n >= 68) {
+		unsigned int cid = p[0] | (p[1] << 8), cl = p[2] | (p[3] << 8), fv = b[63] >> 4;
+		const u8 *c = p + 4;
+
+		if (cid == 100 && cl == 24 && c[5] == 2) {
+			kk_p2p_vap_ac_n++;
+			SK("M3c: P2P H2D ADD_VAP #%d (cfg 100) us_len %u: vap_mode %u p2p_mode %u vap_id %u frw_vap %u",
+			   kk_p2p_vap_ac_n, cl, c[0], c[5], c[4], fv);
+		} else if (cid == 102 && cl == 24 && c[5] == 2) {
+			kk_p2p_vap_kapa_n++;
+			SK("M3c: P2P H2D DEL_VAP #%d (cfg 102) us_len %u: p2p_mode %u frw_vap %u",
+			   kk_p2p_vap_kapa_n, cl, c[5], fv);
+		} else if ((cid == 101 || cid == 103) && cl == 16 && c[4] == 2) {
+			SK("M3c: P2P H2D %s (cfg %u) us_len %u: p2p_mode %u mgmt_rate %u frw_vap %u",
+			   cid == 101 ? "START_VAP" : "DOWN_VAP", cid, cl, c[4], c[0], fv);
+		} else if (cid == 0 && cl == 8 && c[6] == 2) {
+			SK("M3c: P2P H2D STATION_ID (cfg 0) us_len %u: p2p_mode %u laa %u mcast %u frw_vap %u",
+			   cl, c[6], !!(c[0] & 2), !!(c[0] & 1), fv);
+		} else if (cid == 491) {
+			kk_p2p_cancel_n++;
+			SK("M3c: P2P H2D CANCEL_ROC #%d (cfg 491) us_len %u (4.9 duzeni 112) frw_vap %u",
+			   kk_p2p_cancel_n, cl, fv);
+		}
+	}
+#endif
 #endif
 	if (b[61] == 1 && b[62] == 2 && (p[0] | (p[1] << 8)) == 607) {
 		SK("M3b: H2D SET_CUS_DTS_CALI (607) -> CALI_TO_HMAC x2 + WLAN_READY kuyrukta (G56)");
@@ -527,6 +594,21 @@ static void kk_mq_h2d_tek(const u8 *b, unsigned int n)
 		SK("M3b: H2D SCAN_REQ #%d cozum: bss_type %u scan_type %u (%s) ssid_num %u probe_per_kanal %u kanal_sayisi %u scan_time %u func 0x%02x vap %u",
 		   kk_mq_tarama_n, p[0], p[1], p[1] == 0 ? "PASIF" : "AKTIF", p[3], p[313], p[496], p[498] | (p[499] << 8),
 		   p[502], p[503]);
+#if defined(CONFIG_KK_HI1102_M3C_QEMU) && defined(CONFIG_KK_HI1102_M3C_P2P)
+		if (p[502] == 0x10) {
+			unsigned int st = p[498] | (p[499] << 8);
+			u64 ck = get_unaligned_le64(p + 504);
+
+			kk_p2p_roc_n++;
+			kk_p2p_roc_cookie = ck;
+			SK("M3c: P2P H2D SCAN_REQ(P2P_LISTEN) #%d: ch %u band %u dur %u ms p2p0_scan %u vap %u cookie %llu",
+			   kk_p2p_roc_n, p[324], p[325], st, p[321] & 1, p[503], ck);
+			kk_mq_ekle(10, b[63] >> 4, p[324], 0);
+			if (st != 444)	/* 444 ms: QEMU roc-cancel sinamasi icin SCAN_COMP bekletilir */
+				kk_mq_ekle(9, b[63] >> 4, p[324], 0);
+			return;
+		}
+#endif
 		for (i = 0; i < p[496] && i < 43; i++)
 			SK("M3b: H2D SCAN_REQ #%d kanal %u: num %u band %u bw %u idx %u", kk_mq_tarama_n, i, p[324 + 4 * i],
 			   p[325 + 4 * i], p[326 + 4 * i], p[327 + 4 * i]);

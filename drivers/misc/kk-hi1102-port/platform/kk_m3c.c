@@ -64,6 +64,13 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_STA_SORGU] = "sta_sorgu", [KK_M3C_S_STA_YANIT] = "sta_yanit", [KK_M3C_S_STA_ONBELLEK] = "sta_onbellek",
 	[KK_M3C_S_STA_ZAMAN] = "sta_zaman_asimi", [KK_M3C_S_STA_KISA] = "sta_kisa", [KK_M3C_S_STA_RED] = "sta_red",
 	[KK_M3C_S_STA_HATA] = "sta_hata", [KK_M3C_S_MGMT_DUSEN] = "mgmt_dusen",
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+	[KK_M3C_S_P2P_EKLE] = "p2pdev_ekle", [KK_M3C_S_P2P_SIL] = "p2pdev_sil",
+	[KK_M3C_S_P2P_TX_RED] = "p2pdev_tx_red", [KK_M3C_S_P2P_KAYIT] = "p2pdev_kayit",
+	[KK_M3C_S_P2P_VAP_AC] = "p2p_vap_ac", [KK_M3C_S_P2P_VAP_KAPA] = "p2p_vap_kapa",
+	[KK_M3C_S_P2P_ROC_IZIN] = "roc_izin", [KK_M3C_S_P2P_ROC_RED] = "roc_red",
+	[KK_M3C_S_P2P_ROC_BITTI] = "roc_bitti",
+#endif
 };
 
 void kk_m3c_say(int i)
@@ -251,6 +258,48 @@ int kk_m3c_bssid_mi(const unsigned char *a)
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
 	return r;
 }
+
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+static atomic_t kk_p2p_vap = ATOMIC_INIT(-1);
+static atomic_long_t kk_p2p_nesil = ATOMIC_LONG_INIT(0);
+
+int kk_m3c_gecis_mesgul(void)
+{
+	unsigned long f;
+	int m;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	m = kk_g.baglaniyor || kk_g.yerel_ayrilma;
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	return m;
+}
+
+void kk_m3c_p2p_vap_ac(int vap_id)
+{
+	atomic_set(&kk_p2p_vap, vap_id);
+}
+
+void kk_m3c_p2p_vap_kapa(int vap_id)
+{
+	if (vap_id < 0 || atomic_read(&kk_p2p_vap) == vap_id)
+		atomic_set(&kk_p2p_vap, -1);
+}
+
+int kk_m3c_p2p_vap_id(void)
+{
+	return atomic_read(&kk_p2p_vap);
+}
+
+void kk_m3c_p2p_pencere_sifirla(void)
+{
+	atomic_long_inc(&kk_p2p_nesil);
+}
+
+unsigned long kk_m3c_p2p_pencere_nesil(void)
+{
+	return (unsigned long)atomic_long_read(&kk_p2p_nesil);
+}
+#endif
 
 /* hedef IPv4 wlan0'ın (birincil) alt ağında mı */
 static bool kk_alt_agda(__be32 d)

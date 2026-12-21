@@ -1362,7 +1362,7 @@ typedef struct
 #else
     oal_uint8            auc_resv1[3];
 #endif
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     wlan_p2p_mode_enum_uint8   en_p2p_mode;
     oal_uint8                  auc_resv2[3];
 #endif

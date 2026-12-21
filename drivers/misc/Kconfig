@@ -929,6 +929,19 @@ config KK_HI1102_M3C_L3_GENIS
 	  and on-link ICMP echo only. The HCC transmit gate shares the same
 	  function, so the last line of defence widens identically.
 
+config KK_HI1102_M3C_P2P
+	bool "Kara Kutu: Hi1102 M3c netdev-less P2P_DEVICE and 2.4 GHz ROC (listen off by default)"
+	depends on KK_HI1102_M3C
+	default n
+	help
+	  Kara Kutu (G134, MS-MICE E1a): enables a netdev-less P2P_DEVICE
+	  wiphy interface, explicit RX-only mgmt_stypes (ProbeReq + Action),
+	  an unregistered internal netdev handle for the firmware P2P-DEV VAP,
+	  and bounded 2.4 GHz social-channel (1/6/11) remain-on-channel (<= 500 ms,
+	  <= 50% duty cycle, 10-minute window). P2P listening is OFF by default
+	  (hi1102_plat.kk_m3c_p2p_dinle=0) and opens only on explicit user-space
+	  enable. Keeps -U_PRE_WLAN_FEATURE_P2P intact and leaves mgmt_tx disabled.
+
 config KK_HI6523_O1
 	bool "Kara Kutu: hi6523 reader also reads STATUS0 (0x06) and 0x8E"
 	depends on KK_HI6523_OKU

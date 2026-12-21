@@ -6341,10 +6341,39 @@ static int kk_cfg80211_set_bitrate_mask(struct wiphy *wiphy, struct net_device *
 
 /* ??????????????????????????????????*/
 #ifdef CONFIG_KK_HI1102_M3B
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+/* G122/G134 MS-MICE E0+E1a (kk_m3c_p2p_dev=1): acik mgmt_stypes tablosu. STATION ve P2P_DEVICE yalniz ALIR (Action + ProbeReq);
+ * tx = 0 -> cfg80211 mgmt_tx'i op'a inmeden reddeder (T2 kapali). Kombinasyon: 1 STATION + 1 P2P_DEVICE. */
+static const struct ieee80211_txrx_stypes kk_m3c_mgmt_stypes[NUM_NL80211_IFTYPES] = {
+    [NL80211_IFTYPE_STATION] = {
+        .tx = 0,
+        .rx = BIT(IEEE80211_STYPE_ACTION >> 4) | BIT(IEEE80211_STYPE_PROBE_REQ >> 4),
+    },
+    [NL80211_IFTYPE_P2P_DEVICE] = {
+        .tx = 0,
+        .rx = BIT(IEEE80211_STYPE_ACTION >> 4) | BIT(IEEE80211_STYPE_PROBE_REQ >> 4),
+    },
+};
+static const struct ieee80211_iface_limit kk_m3c_if_limits[] = {
+    { .max = 1, .types = BIT(NL80211_IFTYPE_STATION) },
+    { .max = 1, .types = BIT(NL80211_IFTYPE_P2P_DEVICE) },
+};
+static const struct ieee80211_iface_combination kk_m3c_if_comb[] = {
+    {
+        .limits = kk_m3c_if_limits,
+        .n_limits = ARRAY_SIZE(kk_m3c_if_limits),
+        .max_interfaces = 2,
+        .num_different_channels = 1,
+    },
+};
+#endif
 /* Kara Kutu G55 M3b: wiphy kisitlari (kayittan once) ve TR (kayittan sonra; self-managed, butun kurallar NO_IR). */
 OAL_STATIC oal_void kk_wiphy_kisitla(oal_wiphy_stru *w)
 {
     int b, i, n = 0;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+    int p2p = READ_ONCE(kk_m3c_p2p_dev);
+#endif
     w->interface_modes = BIT(NL80211_IFTYPE_STATION);
     w->iface_combinations = NULL;
     w->n_iface_combinations = 0;
@@ -6353,6 +6382,17 @@ OAL_STATIC oal_void kk_wiphy_kisitla(oal_wiphy_stru *w)
     w->flags &= ~(WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL | WIPHY_FLAG_HAVE_AP_SME | WIPHY_FLAG_SUPPORTS_FW_ROAM |
                   WIPHY_FLAG_OFFCHAN_TX | WIPHY_FLAG_AP_UAPSD | WIPHY_FLAG_SUPPORTS_TDLS | WIPHY_FLAG_TDLS_EXTERNAL_SETUP |
                   WIPHY_FLAG_AP_PROBE_RESP_OFFLOAD | WIPHY_FLAG_REPORTS_OBSS | WIPHY_FLAG_PS_ON_BY_DEFAULT);
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+    if (p2p)
+    {
+        w->interface_modes |= BIT(NL80211_IFTYPE_P2P_DEVICE);
+        w->iface_combinations = kk_m3c_if_comb;
+        w->n_iface_combinations = ARRAY_SIZE(kk_m3c_if_comb);
+        w->mgmt_stypes = kk_m3c_mgmt_stypes;
+        w->max_remain_on_channel_duration = 500;
+        w->flags |= WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL;
+    }
+#endif
     w->max_scan_ssids = 0;
     w->max_scan_ie_len = 0;
     w->max_sched_scan_ssids = 0;
@@ -6382,6 +6422,12 @@ OAL_STATIC oal_void kk_wiphy_kisitla(oal_wiphy_stru *w)
         for (i = 0; i < w->bands[b]->n_channels; i++, n++)
             w->bands[b]->channels[i].flags |= IEEE80211_CHAN_NO_IR;
     }
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+    if (p2p)
+        OAL_IO_PRINT("kk: m3c: wiphy P2P_DEVICE acik: interface_modes STA+P2P_DEVICE (0x%x), mgmt_stypes STA/P2P_DEVICE rx Action+ProbeReq tx 0, ROC <= 500 ms (dinle=%d), self-managed; %d kanal NO_IR\n",
+            w->interface_modes, READ_ONCE(kk_m3c_p2p_dinle), n);
+    else
+#endif
     OAL_IO_PRINT("kk: m3b: wiphy kisitlandi: interface_modes STA (0x%x), max_scan_ssids 0, mgmt_stypes yok, self-managed; %d kanal NO_IR\n",
         w->interface_modes, n);
 }
@@ -6805,6 +6851,461 @@ OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
     .dump_station             = kk_wal_cfg80211_dump_station,	/* G83 */
 #endif
 };
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+/*
+ * G122/G134 MS-MICE E0+E1a (CONFIG_KK_HI1102_M3C_P2P):
+ *  - Netdev'siz P2P_DEVICE wdev (add/del_virtual_intf; /sys/class/net degismez, G16 RCU stall onlemi).
+ *  - start_p2p_device / stop_p2p_device (yalniz kk_m3c_p2p_dinle=1 ile acilir): kaydedilmemis alloc_netdev tutamagi
+ *    uzerinden firmware P2P-DEV VAP (ADD_VAP + STATION_ID + START_VAP / DOWN_VAP + DEL_VAP + free_netdev).
+ *  - remain_on_channel / cancel_remain_on_channel: yalniz P2P_DEVICE, yalniz 2,4 GHz sosyal kanallar (1/6/11),
+ *    sure <= 500 ms, son 1 sn gorev orani <= 500 ms, 10 dk sinama penceresi, STA UP ve bos iken.
+ *  - mgmt_tx: -EOPNOTSUPP (E1a'da yonetim cercevesi gonderimi kapali).
+ */
+#define KK_P2P_ROC_MAX_MS       500u
+#define KK_P2P_ROC_PENCERE_MS   600000ULL
+#define KK_P2P_ROC_ORAN_MS      1000ULL
+#define KK_P2P_ROC_SLOTS        16
+
+static struct wireless_dev *kk_p2pdev_wdev;
+static struct net_device   *kk_p2pdev_ndev;
+
+static struct {
+    spinlock_t    kilit;
+    int           hazir;
+    unsigned long nesil;
+    u64           pencere_bas;
+    int           pencere_var;
+    struct { u64 bas, bit; } kayit[KK_P2P_ROC_SLOTS];
+    unsigned int  k_yaz;
+} kk_p2p_roc;
+
+static u64 kk_p2p_simdi_ms(void)
+{
+    return jiffies64_to_msecs(get_jiffies_64());
+}
+
+static void kk_p2p_roc_hazirla(void)
+{
+    if (!kk_p2p_roc.hazir) {
+        spin_lock_init(&kk_p2p_roc.kilit);
+        kk_p2p_roc.hazir = 1;
+    }
+}
+
+static int kk_p2p_roc_sinir_al(u32 dur_ms)
+{
+    unsigned long fl, nesil;
+    u64 now, w_bas, top = 0;
+    int i, red = 0;
+
+    kk_p2p_roc_hazirla();
+    now = kk_p2p_simdi_ms();
+    nesil = kk_m3c_p2p_pencere_nesil();
+
+    spin_lock_irqsave(&kk_p2p_roc.kilit, fl);
+    if (kk_p2p_roc.nesil != nesil) {
+        kk_p2p_roc.nesil = nesil;
+        kk_p2p_roc.pencere_var = 0;
+        kk_p2p_roc.pencere_bas = 0;
+        memset(kk_p2p_roc.kayit, 0, sizeof(kk_p2p_roc.kayit));
+        kk_p2p_roc.k_yaz = 0;
+    }
+    if (!kk_p2p_roc.pencere_var) {
+        kk_p2p_roc.pencere_var = 1;
+        kk_p2p_roc.pencere_bas = now;
+    } else if (now - kk_p2p_roc.pencere_bas > KK_P2P_ROC_PENCERE_MS) {
+        red = -EPERM;
+        goto cik;
+    }
+    w_bas = now > KK_P2P_ROC_ORAN_MS ? now - KK_P2P_ROC_ORAN_MS : 0;
+    for (i = 0; i < KK_P2P_ROC_SLOTS; i++) {
+        u64 b = kk_p2p_roc.kayit[i].bas, s = kk_p2p_roc.kayit[i].bit;
+        if (!s || s <= w_bas)
+            continue;
+        if (b < w_bas)
+            b = w_bas;
+        if (s > b)
+            top += s - b;
+    }
+    if (top + dur_ms > KK_P2P_ROC_MAX_MS) {
+        red = -EBUSY;
+        goto cik;
+    }
+    kk_p2p_roc.kayit[kk_p2p_roc.k_yaz % KK_P2P_ROC_SLOTS].bas = now;
+    kk_p2p_roc.kayit[kk_p2p_roc.k_yaz % KK_P2P_ROC_SLOTS].bit = now + dur_ms;
+    kk_p2p_roc.k_yaz++;
+cik:
+    spin_unlock_irqrestore(&kk_p2p_roc.kilit, fl);
+    return red;
+}
+
+void kk_m3c_p2p_roc_son_kapat(void)
+{
+    unsigned long fl;
+    u64 now;
+
+    if (!kk_p2p_roc.hazir)
+        return;
+    now = kk_p2p_simdi_ms();
+    spin_lock_irqsave(&kk_p2p_roc.kilit, fl);
+    if (kk_p2p_roc.k_yaz > 0) {
+        unsigned int idx = (kk_p2p_roc.k_yaz - 1) % KK_P2P_ROC_SLOTS;
+        if (kk_p2p_roc.kayit[idx].bit > now)
+            kk_p2p_roc.kayit[idx].bit = now;
+    }
+    spin_unlock_irqrestore(&kk_p2p_roc.kilit, fl);
+}
+
+static int kk_p2p_sta_up_mu(mac_device_stru *pst_mac_device)
+{
+    oal_uint8 i;
+    mac_vap_stru *v;
+
+    for (i = 0; i < pst_mac_device->uc_vap_num; i++) {
+        v = mac_res_get_mac_vap(pst_mac_device->auc_vap_id[i]);
+        if (v && IS_LEGACY_VAP(v) && v->en_vap_mode == WLAN_VAP_MODE_BSS_STA &&
+            v->en_vap_state == MAC_VAP_STATE_UP)
+            return 1;
+    }
+    return 0;
+}
+
+static int kk_p2p_cfg_gonder(oal_net_device_stru *pst_netdev, wlan_cfgid_enum_uint16 wid,
+                             const void *veri, oal_uint16 boy)
+{
+    wal_msg_write_stru st_msg;
+    wal_msg_stru *pst_rsp = OAL_PTR_NULL;
+    oal_uint32 ul_err;
+    oal_int32 l_ret;
+
+    OAL_MEMZERO(&st_msg, OAL_SIZEOF(st_msg));
+    WAL_WRITE_MSG_HDR_INIT(&st_msg, wid, boy);
+    if (veri && boy)
+        oal_memcopy(st_msg.auc_value, veri, boy);
+    l_ret = wal_send_cfg_event(pst_netdev, WAL_MSG_TYPE_WRITE,
+                               WAL_MSG_WRITE_MSG_HDR_LENGTH + boy,
+                               (oal_uint8 *)&st_msg, OAL_TRUE, &pst_rsp);
+    if (OAL_SUCC != l_ret)
+        return -EIO;
+    ul_err = wal_check_and_release_msg_resp(pst_rsp);
+    if (OAL_SUCC != ul_err)
+        return (ul_err == OAL_ERR_CODE_CONFIG_BUSY) ? -EBUSY : -EIO;
+    return 0;
+}
+
+static void kk_m3c_stop_p2p_device(struct wiphy *wiphy, struct wireless_dev *wdev);
+
+static struct wireless_dev *kk_m3c_add_virtual_intf(struct wiphy *wiphy, const char *name, unsigned char name_assign_type,
+                                                    enum nl80211_iftype type, struct vif_params *params)
+{
+    struct wireless_dev *wdev;
+
+    if (type != NL80211_IFTYPE_P2P_DEVICE)
+        return ERR_PTR(-EOPNOTSUPP);
+    if (kk_p2pdev_wdev)
+        return ERR_PTR(-EBUSY);
+    wdev = kzalloc(sizeof(*wdev), GFP_KERNEL);
+    if (!wdev)
+        return ERR_PTR(-ENOMEM);
+    wdev->wiphy = wiphy;
+    wdev->iftype = NL80211_IFTYPE_P2P_DEVICE;
+    if (params && is_valid_ether_addr(params->macaddr)) {
+        ether_addr_copy(wdev->address, params->macaddr);
+        wdev->address[0] = (wdev->address[0] | 0x02) & ~0x01;
+    } else {
+        eth_random_addr(wdev->address);
+    }
+    kk_p2pdev_wdev = wdev;
+    kk_m3c_say(KK_M3C_S_P2P_EKLE);
+    return wdev;
+}
+
+static int kk_m3c_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
+{
+    if (wdev != kk_p2pdev_wdev || wdev->iftype != NL80211_IFTYPE_P2P_DEVICE)
+        return -EOPNOTSUPP;
+    if (kk_p2pdev_ndev)
+        kk_m3c_stop_p2p_device(wiphy, wdev);
+    cfg80211_unregister_wdev(wdev);
+    kk_p2pdev_wdev = NULL;
+    kfree(wdev);
+    kk_m3c_say(KK_M3C_S_P2P_SIL);
+    return 0;
+}
+
+static int kk_m3c_start_p2p_device(struct wiphy *wiphy, struct wireless_dev *wdev)
+{
+    mac_wiphy_priv_stru *pst_wiphy_priv;
+    mac_device_stru *pst_mac_device;
+    mac_vap_stru *pst_cfg_mac_vap;
+    hmac_vap_stru *pst_cfg_hmac_vap;
+    oal_net_device_stru *pst_cfg_net_dev;
+    struct net_device *ndev;
+    mac_cfg_add_vap_param_stru st_add;
+    mac_cfg_staion_id_param_stru st_mac;
+    mac_cfg_start_vap_param_stru st_start;
+    mac_cfg_del_vap_param_stru st_del;
+    int r;
+
+    if (wdev != kk_p2pdev_wdev || wdev->iftype != NL80211_IFTYPE_P2P_DEVICE)
+        return -EOPNOTSUPP;
+    if (!READ_ONCE(kk_m3c_p2p_dinle)) {
+        OAL_IO_PRINT("kk: m3c: p2p: start_p2p_device RED (dinleme kapali)\n");
+        return -EPERM;
+    }
+    if (kk_m3b_durdu())
+        return -EIO;
+    if (kk_p2pdev_ndev || kk_m3c_p2p_vap_id() >= 0)
+        return -EBUSY;
+
+    pst_wiphy_priv = (mac_wiphy_priv_stru *)oal_wiphy_priv(wiphy);
+    pst_mac_device = pst_wiphy_priv ? pst_wiphy_priv->pst_mac_device : OAL_PTR_NULL;
+    if (OAL_PTR_NULL == pst_mac_device)
+        return -ENODEV;
+    pst_cfg_mac_vap  = mac_res_get_mac_vap(pst_mac_device->uc_cfg_vap_id);
+    pst_cfg_hmac_vap = mac_res_get_hmac_vap(pst_mac_device->uc_cfg_vap_id);
+    pst_cfg_net_dev  = pst_cfg_hmac_vap ? pst_cfg_hmac_vap->pst_net_device : OAL_PTR_NULL;
+    if (OAL_PTR_NULL == pst_cfg_mac_vap || OAL_PTR_NULL == pst_cfg_net_dev)
+        return -ENODEV;
+
+    ndev = alloc_netdev(0, "p2p0", NET_NAME_UNKNOWN, ether_setup);
+    if (!ndev)
+        return -ENOMEM;
+    ndev->ieee80211_ptr = wdev;
+    eth_hw_addr_set(ndev, wdev->address);
+    OAL_NET_DEV_PRIV(ndev) = OAL_PTR_NULL;
+
+    OAL_MEMZERO(&st_add, OAL_SIZEOF(st_add));
+    st_add.pst_net_dev     = ndev;
+    st_add.en_vap_mode     = WLAN_VAP_MODE_BSS_STA;
+    st_add.uc_cfg_vap_indx = pst_cfg_mac_vap->uc_vap_id;
+    st_add.en_p2p_mode     = WLAN_P2P_DEV_MODE;
+#ifdef _PRE_PLAT_FEATURE_CUSTOMIZE
+    st_add.bit_11ac2g_enable        = (oal_uint8)!!hwifi_get_init_value(CUS_TAG_INI, WLAN_CFG_INIT_11AC2G_ENABLE);
+    st_add.bit_disable_capab_2ght40 = g_st_wlan_customize.uc_disable_capab_2ght40;
+#endif
+    r = kk_p2p_cfg_gonder(pst_cfg_net_dev, WLAN_CFGID_ADD_VAP, &st_add, OAL_SIZEOF(st_add));
+    if (r || OAL_PTR_NULL == OAL_NET_DEV_PRIV(ndev)) {
+        OAL_IO_PRINT("kk: m3c: p2p: ADD_VAP hata %d\n", r);
+        free_netdev(ndev);
+        return r ? r : -EIO;
+    }
+
+    OAL_MEMZERO(&st_mac, OAL_SIZEOF(st_mac));
+    ether_addr_copy(st_mac.auc_station_id, wdev->address);
+    st_mac.en_p2p_mode = WLAN_P2P_DEV_MODE;
+    r = kk_p2p_cfg_gonder(ndev, WLAN_CFGID_STATION_ID, &st_mac, OAL_SIZEOF(st_mac));
+    if (r) {
+        OAL_IO_PRINT("kk: m3c: p2p: STATION_ID hata %d\n", r);
+        goto geri_del;
+    }
+
+    OAL_MEMZERO(&st_start, OAL_SIZEOF(st_start));
+    st_start.pst_net_dev = ndev;
+    st_start.en_mgmt_rate_init_flag = OAL_TRUE;
+    st_start.en_p2p_mode = WLAN_P2P_DEV_MODE;
+    r = kk_p2p_cfg_gonder(ndev, WLAN_CFGID_START_VAP, &st_start, OAL_SIZEOF(st_start));
+    if (r) {
+        OAL_IO_PRINT("kk: m3c: p2p: START_VAP hata %d\n", r);
+        goto geri_del;
+    }
+    OAL_NETDEVICE_FLAGS(ndev) |= OAL_IFF_RUNNING;
+    kk_p2pdev_ndev = ndev;
+    kk_m3c_say(KK_M3C_S_P2P_VAP_AC);
+    OAL_IO_PRINT("kk: m3c: p2p: P2P-DEV VAP acildi (vap_id=%d)\n", kk_m3c_p2p_vap_id());
+    return 0;
+
+geri_del:
+    OAL_MEMZERO(&st_del, OAL_SIZEOF(st_del));
+    st_del.pst_net_dev = ndev;
+    st_del.en_p2p_mode = WLAN_P2P_DEV_MODE;
+    kk_p2p_cfg_gonder(ndev, WLAN_CFGID_DEL_VAP, &st_del, OAL_SIZEOF(st_del));
+    OAL_NET_DEV_PRIV(ndev) = OAL_PTR_NULL;
+    free_netdev(ndev);
+    return r;
+}
+
+static void kk_m3c_stop_p2p_device(struct wiphy *wiphy, struct wireless_dev *wdev)
+{
+    struct net_device *ndev = kk_p2pdev_ndev;
+    mac_vap_stru *pst_mac_vap;
+    mac_remain_on_channel_param_stru st_cancel;
+    mac_cfg_down_vap_param_stru st_down;
+    mac_cfg_del_vap_param_stru st_del;
+
+    if (wdev != kk_p2pdev_wdev || !ndev)
+        return;
+
+    pst_mac_vap = OAL_NET_DEV_PRIV(ndev);
+    if (pst_mac_vap && MAC_VAP_STATE_STA_LISTEN == pst_mac_vap->en_vap_state) {
+        OAL_MEMZERO(&st_cancel, OAL_SIZEOF(st_cancel));
+        kk_p2p_cfg_gonder(ndev, WLAN_CFGID_CFG80211_CANCEL_REMAIN_ON_CHANNEL, &st_cancel, OAL_SIZEOF(st_cancel));
+        kk_m3c_p2p_roc_son_kapat();
+    }
+
+    if (pst_mac_vap) {
+        OAL_MEMZERO(&st_down, OAL_SIZEOF(st_down));
+        st_down.pst_net_dev = ndev;
+        st_down.en_p2p_mode = WLAN_P2P_DEV_MODE;
+        kk_p2p_cfg_gonder(ndev, WLAN_CFGID_DOWN_VAP, &st_down, OAL_SIZEOF(st_down));
+
+        OAL_MEMZERO(&st_del, OAL_SIZEOF(st_del));
+        st_del.pst_net_dev = ndev;
+        st_del.en_p2p_mode = WLAN_P2P_DEV_MODE;
+        kk_p2p_cfg_gonder(ndev, WLAN_CFGID_DEL_VAP, &st_del, OAL_SIZEOF(st_del));
+    }
+
+    kk_m3c_p2p_vap_kapa(-1);
+    OAL_NET_DEV_PRIV(ndev) = OAL_PTR_NULL;
+    kk_p2pdev_ndev = NULL;
+    free_netdev(ndev);
+    kk_m3c_say(KK_M3C_S_P2P_VAP_KAPA);
+    OAL_IO_PRINT("kk: m3c: p2p: P2P-DEV VAP kapatildi\n");
+}
+
+static int kk_m3c_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+                                    struct ieee80211_channel *chan, unsigned int duration, u64 *cookie)
+{
+    struct net_device *ndev = kk_p2pdev_ndev;
+    mac_vap_stru *pst_mac_vap;
+    mac_device_stru *pst_mac_device;
+    hmac_device_stru *pst_hmac_device;
+    mac_remain_on_channel_param_stru st_roc;
+    unsigned int dur;
+    int ch, r;
+
+    if (!wiphy || !wdev || !chan || !cookie) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EINVAL;
+    }
+    if (wdev != kk_p2pdev_wdev || wdev->iftype != NL80211_IFTYPE_P2P_DEVICE || !ndev) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EOPNOTSUPP;
+    }
+    if (!READ_ONCE(kk_m3c_p2p_dinle)) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EPERM;
+    }
+    if (kk_m3b_durdu()) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EIO;
+    }
+    if (chan->band != NL80211_BAND_2GHZ ||
+        (chan->center_freq != 2412 && chan->center_freq != 2437 && chan->center_freq != 2462)) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EINVAL;
+    }
+    pst_mac_vap = OAL_NET_DEV_PRIV(ndev);
+    if (!pst_mac_vap) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EINVAL;
+    }
+    pst_mac_device  = mac_res_get_dev(pst_mac_vap->uc_device_id);
+    pst_hmac_device = hmac_res_get_mac_dev(pst_mac_vap->uc_device_id);
+    if (!pst_mac_device || !pst_hmac_device) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EINVAL;
+    }
+    if (!kk_p2p_sta_up_mu(pst_mac_device) || pst_hmac_device->st_scan_mgmt.en_is_scanning ||
+        kk_m3c_gecis_mesgul() || pst_mac_vap->en_vap_state == MAC_VAP_STATE_STA_LISTEN) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return -EBUSY;
+    }
+
+    dur = duration ? min_t(unsigned int, duration, KK_P2P_ROC_MAX_MS) : 100u;
+    r = kk_p2p_roc_sinir_al(dur);
+    if (r) {
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        if (r == -EPERM)
+            pr_info_ratelimited("kk: m3c: p2p: roc RED (10 dk pencere doldu; kk_m3c_p2p_dinle 0->1 ile sifirlanir)\n");
+        return r;
+    }
+
+    ch = (int)oal_ieee80211_frequency_to_channel((oal_int32)chan->center_freq);
+    OAL_MEMZERO(&st_roc, OAL_SIZEOF(st_roc));
+    st_roc.uc_listen_channel      = (oal_uint8)ch;
+    st_roc.ul_listen_duration     = dur;
+    st_roc.st_listen_channel      = *chan;
+    st_roc.en_listen_channel_type = WLAN_BAND_WIDTH_20M;
+    st_roc.en_band                = WLAN_BAND_2G;
+
+    *cookie = ++pst_mac_device->st_p2p_info.ull_last_roc_id;
+    if (*cookie == 0)
+        *cookie = ++pst_mac_device->st_p2p_info.ull_last_roc_id;
+    st_roc.ull_cookie = *cookie;
+
+    r = kk_p2p_cfg_gonder(ndev, WLAN_CFGID_CFG80211_REMAIN_ON_CHANNEL, &st_roc, OAL_SIZEOF(st_roc));
+    if (r) {
+        kk_m3c_p2p_roc_son_kapat();
+        kk_m3c_say(KK_M3C_S_P2P_ROC_RED);
+        return r;
+    }
+
+    oal_cfg80211_ready_on_channel(wdev, *cookie, chan, dur, GFP_KERNEL);
+    kk_m3c_say(KK_M3C_S_P2P_ROC_IZIN);
+    return 0;
+}
+
+static int kk_m3c_cancel_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev, u64 cookie)
+{
+    struct net_device *ndev = kk_p2pdev_ndev;
+    mac_remain_on_channel_param_stru st_cancel;
+    int r;
+
+    if (!wiphy || !wdev)
+        return -EINVAL;
+    if (wdev != kk_p2pdev_wdev || wdev->iftype != NL80211_IFTYPE_P2P_DEVICE || !ndev)
+        return -EOPNOTSUPP;
+    OAL_MEMZERO(&st_cancel, OAL_SIZEOF(st_cancel));
+    st_cancel.ull_cookie = cookie;
+    r = kk_p2p_cfg_gonder(ndev, WLAN_CFGID_CFG80211_CANCEL_REMAIN_ON_CHANNEL, &st_cancel, OAL_SIZEOF(st_cancel));
+    kk_m3c_p2p_roc_son_kapat();
+    return r;
+}
+
+static int kk_m3c_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev, struct cfg80211_mgmt_tx_params *params, u64 *cookie)
+{
+    kk_m3c_say(KK_M3C_S_P2P_TX_RED);
+    return -EOPNOTSUPP;
+}
+
+static void kk_m3c_update_mgmt_frame_registrations(struct wiphy *wiphy, struct wireless_dev *wdev, struct mgmt_frame_regs *upd)
+{
+    kk_m3c_say(KK_M3C_S_P2P_KAYIT);
+}
+
+static void kk_m3c_p2p_ops_kur(void)
+{
+    if (!READ_ONCE(kk_m3c_p2p_dev))
+        return;
+    g_wal_cfg80211_ops.add_virtual_intf               = kk_m3c_add_virtual_intf;
+    g_wal_cfg80211_ops.del_virtual_intf               = kk_m3c_del_virtual_intf;
+    g_wal_cfg80211_ops.start_p2p_device               = kk_m3c_start_p2p_device;
+    g_wal_cfg80211_ops.stop_p2p_device                = kk_m3c_stop_p2p_device;
+    g_wal_cfg80211_ops.remain_on_channel              = kk_m3c_remain_on_channel;
+    g_wal_cfg80211_ops.cancel_remain_on_channel       = kk_m3c_cancel_remain_on_channel;
+    g_wal_cfg80211_ops.mgmt_tx                        = kk_m3c_mgmt_tx;
+    g_wal_cfg80211_ops.update_mgmt_frame_registrations = kk_m3c_update_mgmt_frame_registrations;
+}
+
+static void kk_m3c_p2p_temizle(struct wiphy *wiphy)
+{
+    if (!kk_p2pdev_wdev)
+        return;
+    rtnl_lock();
+    wiphy_lock(wiphy);
+    if (kk_p2pdev_wdev) {
+        if (kk_p2pdev_ndev)
+            kk_m3c_stop_p2p_device(wiphy, kk_p2pdev_wdev);
+        cfg80211_unregister_wdev(kk_p2pdev_wdev);
+        kfree(kk_p2pdev_wdev);
+        kk_p2pdev_wdev = NULL;
+        kk_m3c_say(KK_M3C_S_P2P_SIL);
+    }
+    wiphy_unlock(wiphy);
+    rtnl_unlock();
+}
+#endif
 #elif (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)
 OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
 {
@@ -6989,6 +7490,9 @@ oal_uint32  wal_cfg80211_init(oal_void)
                 return OAL_FAIL;
             }
 
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+            kk_m3c_p2p_ops_kur();
+#endif
             pst_device->pst_wiphy = oal_wiphy_new(&g_wal_cfg80211_ops, OAL_SIZEOF(mac_wiphy_priv_stru));
 
             if (OAL_PTR_NULL == pst_device->pst_wiphy)
@@ -7175,6 +7679,9 @@ oal_void  wal_cfg80211_exit(oal_void)
             wal_cfgvendor_deinit(pst_device->pst_wiphy);
 #endif
 
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+            kk_m3c_p2p_temizle(pst_device->pst_wiphy);
+#endif
             /* ???????? wiphy device*/
             oal_wiphy_unregister(pst_device->pst_wiphy);
 

@@ -1056,7 +1056,7 @@ oal_uint32  hmac_sta_wait_asoc(hmac_vap_stru *pst_sta, oal_void *pst_msg)
     return OAL_SUCC;
 }
 
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
 
 
 oal_void hmac_p2p_listen_comp_cb(void *p_arg)
@@ -1259,6 +1259,11 @@ oal_uint32 hmac_p2p_remain_on_channel(hmac_vap_stru *pst_hmac_vap_sta, oal_void 
     if (OAL_SUCC != ul_ret)
     {
         OAM_WARNING_LOG1(0, OAM_SF_SCAN, "{hmac_p2p_remain_on_channel::hmac_fsm_call_func_sta fail[%d].}", ul_ret);
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+        mac_vap_state_change((mac_vap_stru *)&pst_hmac_vap_sta->st_vap_base_info, pst_mac_device->st_p2p_info.en_last_vap_state);
+        hmac_set_rx_filter_value((mac_vap_stru *)&pst_hmac_vap_sta->st_vap_base_info);
+        return ul_ret;
+#endif
     }
 
     return OAL_SUCC;
@@ -1303,7 +1308,7 @@ oal_uint32  hmac_sta_not_up_rx_mgmt(hmac_vap_stru *pst_hmac_vap_sta, oal_void *p
     {
         /* ??????????????????????*/
         case WLAN_FC0_SUBTYPE_PROBE_REQ:
-            #ifdef _PRE_WLAN_FEATURE_P2P
+            #if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
             /* ??????P2P????,??????probe req????wpa_supplicant*/
             if (!IS_LEGACY_VAP(pst_mac_vap))
             {

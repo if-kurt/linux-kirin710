@@ -110,6 +110,7 @@ static const char *kk_m3b_tx_izinli(unsigned int main_type, unsigned int sub_typ
 			if (p[1] != 0) return "SCAN_REQ PASIF degil (en_scan_type)";
 			if (p[3] != 0) return "SCAN_REQ ssid_num != 0";
 			if (p[313] != 0) return "SCAN_REQ probe sayisi != 0";
+			if (p[502] & 0x10) return "SCAN_REQ P2P_LISTEN (M3b disi)";
 			n = p[496];
 			if (n == 0 || n > 43) return "SCAN_REQ kanal sayisi";
 			for (i = 0; i < n; i++)
@@ -142,18 +143,88 @@ static const char *kk_m3b_tx_izinli(unsigned int main_type, unsigned int sub_typ
 #define KK_SIFRE_TKIP		0x000FAC02u
 #define KK_SIFRE_CCMP		0x000FAC04u
 #define KK_M3C_BA_SYNC_BOY	32	/* dmac_ctx_action_event_stru 4.9 (WMMAC) duzeni; port dolgulu, BUILD_BUG_ON hmac_hcc_adapt.c */
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+#define KK_M3C_P2P_CANCEL_ROC_BOY	112	/* 4.9 mac_p2p_info_stru (arm64 LP64); dmac puc_param'i okumaz, sifir dolgulu */
+static inline int kk_p2p_sosyal_kanal(unsigned int ch) { return ch == 1 || ch == 6 || ch == 11; }
+#endif
 extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c (0/1/2) */
 
-static const char *kk_m3c_cfg(unsigned int id, const unsigned char *b, unsigned int ul, const char **sinif, int *gizli)
+static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsigned char *b, unsigned int ul, const char **sinif, int *gizli)
 {
 	unsigned int i, sifre;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+	int p2p_vap = kk_m3c_p2p_vap_id();
+	int p2p_bu = (p2p_vap >= 0 && frw_vap == (unsigned int)p2p_vap);
+#endif
 
 	switch (id) {
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+	case 100:	/* ADD_VAP: STA + P2P_DEV(2), en cok 1 P2P VAP, dinleme acikken */
+		*sinif = "p2p: cfg 100 ADD_VAP";
+		if (ul != 24) return "p2p ADD_VAP boy 24 degil";
+		if (b[0] != 1) return "p2p ADD_VAP STA degil";
+		if (b[5] != 2) return "p2p ADD_VAP p2p_mode != 2";
+		if (!kk_m3c_p2p_dinle) return "p2p ADD_VAP dinleme kapali";
+		if (p2p_vap >= 0) return "p2p ADD_VAP zaten 1 P2P VAP var";
+		return NULL;
+	case 102:	/* DEL_VAP: P2P_DEV(2), yalniz eklenmis P2P VAP id'si (kapanisa dinleme=0 iken de izin) */
+		*sinif = "p2p: cfg 102 DEL_VAP";
+		if (ul != 24) return "p2p DEL_VAP boy 24 degil";
+		if (b[5] != 2) return "p2p DEL_VAP p2p_mode != 2";
+		if (!p2p_bu) return "p2p DEL_VAP eklenmis P2P VAP degil";
+		return NULL;
+	case 101:	/* START_VAP: P2P_DEV(2), yalniz P2P VAP, dinleme acikken */
+		*sinif = "p2p: cfg 101 START_VAP";
+		if (ul != 16) return "p2p START_VAP boy 16 degil";
+		if (b[4] != 2) return "p2p START_VAP p2p_mode != 2";
+		if (!kk_m3c_p2p_dinle) return "p2p START_VAP dinleme kapali";
+		if (!p2p_bu) return "p2p START_VAP eklenmis P2P VAP degil";
+		return NULL;
+	case 103:	/* DOWN_VAP: P2P_DEV(2), yalniz P2P VAP (kapanisa dinleme=0 iken de izin) */
+		*sinif = "p2p: cfg 103 DOWN_VAP";
+		if (ul != 16) return "p2p DOWN_VAP boy 16 degil";
+		if (b[4] != 2) return "p2p DOWN_VAP p2p_mode != 2";
+		if (!p2p_bu) return "p2p DOWN_VAP eklenmis P2P VAP degil";
+		return NULL;
+	case 0:		/* STATION_ID: P2P_DEV(2), yerel yonetimli tekil MAC, yalniz P2P VAP */
+		*sinif = "p2p: cfg 0 STATION_ID"; *gizli = 1;
+		if (ul != 8) return "p2p STATION_ID boy 8 degil";
+		if (b[6] != 2) return "p2p STATION_ID p2p_mode != 2";
+		if (!kk_m3c_p2p_dinle) return "p2p STATION_ID dinleme kapali";
+		if (!p2p_bu) return "p2p STATION_ID eklenmis P2P VAP degil";
+		if ((b[0] & 1) || !(b[0] & 2)) return "p2p STATION_ID yerel yonetimli tekil MAC degil";
+		return NULL;
+	case 491:	/* CANCEL_REMAIN_ON_CHANNEL: sabit 4.9 mac_p2p_info_stru boyu (112 B), yalniz P2P VAP */
+		*sinif = "p2p: cfg 491 CANCEL_ROC";
+		if (ul != KK_M3C_P2P_CANCEL_ROC_BOY) return "p2p CANCEL_ROC boy 112 degil";
+		if (!p2p_bu) return "p2p CANCEL_ROC eklenmis P2P VAP degil";
+		return NULL;
+#endif
 	case 115:	/* VAP_STATE_SYN: bağlanma durumları + UP (1: keepalive başlar — bağlı STA'da beklenen); 0 VAP silme */
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+		if (p2p_bu) {
+			*sinif = (ul == 1 && b[0] == 14) ? "p2p: cfg 115 VAP_STATE_SYN(LISTEN)" : "p2p: cfg 115 VAP_STATE_SYN";
+			if (ul != 1) return "p2p VAP_STATE_SYN boy 1 degil";
+			if (b[0] == 14)
+				return kk_m3c_p2p_dinle ? NULL : "p2p VAP_STATE_SYN(LISTEN) dinleme kapali";
+			if (b[0] == 0 || b[0] == 4 || b[0] == 6)
+				return NULL;
+			return "p2p VAP_STATE_SYN (UP/diger yasak; yalniz 0/4/6/14)";
+		}
+		if (ul == 1 && b[0] == 14) {
+			*sinif = "p2p: cfg 115 VAP_STATE_SYN(LISTEN)";
+			return "VAP_STATE_SYN(14) P2P VAP disinda yasak";
+		}
+#endif
 		*sinif = "cfg 115 VAP_STATE_SYN";
 		return (ul == 1 && (b[0] == 0 || b[0] == 1 || (b[0] >= 4 && b[0] <= 11))) ? NULL : "VAP_STATE_SYN (0,1,4-11 disi)";
 	case 314:	/* SET_WPS_P2P_IE: 1 PROBE_REQ (pasifte etkisiz), 3 ASSOC_REQ (wpa_s IE'leri: RSN/ext cap) */
 		*sinif = "cfg 314 APP_IE"; *gizli = 1;
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+		/* DERLEMEDE KAPALI (E1b onayi beklenir): Win+K gorunurlugu icin P2P Probe Response IE sablonu (OAL_APP_PROBE_RSP_IE=2) */
+		if (ul >= 8 && b[4] == 2 && p2p_bu && kk_m3c_p2p_dinle)
+			return NULL;
+#endif
 		return (ul >= 8 && (b[4] == 1 || b[4] == 3)) ? NULL : "SET_WPS_P2P_IE tip (1/3 disi)";
 	case 484:	/* CONNECT_REQ: 4.9 düzeni 44 B; WEP yok, MFP yok, WPS yok, 11R dolgusu 0; auth OPEN(0)/AUTOMATIC(8) */
 		*sinif = "cfg 484 CONNECT_REQ"; *gizli = 1;
@@ -237,10 +308,33 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 		return "kisa";
 	nest = d[0]; nsub = d[1]; p = d + 3; pl = len - 3;
 	if (ext_len == 3 && nest == KK_NEST_HOST_CRX && nsub == KK_HCRX_SYN_CFG && pl >= 4 && kk_u16(p + 2) + 4 == pl)
-		return kk_m3c_cfg(kk_u16(p), p + 4, kk_u16(p + 2), sinif, gizli);
+		return kk_m3c_cfg(kk_u16(p), d[2] >> 4, p + 4, kk_u16(p + 2), sinif, gizli);
 	if (ext_len == 3 && nest == KK_NEST_WLAN_CTX) {
 		*gizli = 1;
 		switch (nsub) {
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+		case 6: {	/* SCAN_REQ (P2P_LISTEN = 0x10): tek sosyal 2,4 GHz kanal (1/6/11), pasif, <= 500 ms, P2P VAP */
+			int p2p_vap = kk_m3c_p2p_vap_id();
+			unsigned int st;
+
+			*sinif = "p2p: WCTX 6 SCAN_REQ(P2P_LISTEN)"; *gizli = 0;
+			if (pl != 520) return "p2p SCAN_REQ boy 520 degil";
+			if (!kk_m3c_p2p_dinle) return "p2p SCAN_REQ dinleme kapali";
+			if (p2p_vap < 0 || (d[2] >> 4) != (unsigned int)p2p_vap || p[503] != (unsigned int)p2p_vap)
+				return "p2p SCAN_REQ P2P VAP degil";
+			if (p[502] != 0x10) return "p2p SCAN_REQ scan_func != 0x10";
+			if (p[1] != 0) return "p2p SCAN_REQ PASIF degil";
+			if (p[3] != 0) return "p2p SCAN_REQ ssid_num != 0";
+			if (p[313] != 0) return "p2p SCAN_REQ probe sayisi != 0";
+			if (p[321] & 1) return "p2p SCAN_REQ bit_is_p2p0_scan != 0";
+			if (p[496] != 1) return "p2p SCAN_REQ kanal sayisi != 1";
+			if (p[325] != 0) return "p2p SCAN_REQ band != 0 (2,4 GHz)";
+			if (!kk_p2p_sosyal_kanal(p[324])) return "p2p SCAN_REQ kanal 1/6/11 disi";
+			st = kk_u16(p + 498);
+			if (st == 0 || st > 500) return "p2p SCAN_REQ sure 1..500 ms disi";
+			return NULL;
+		}
+#endif
 		case 1: *sinif = "WLAN_CTX 1 ADD_USER"; return pl == 80 ? NULL : "ADD_USER boy";
 		case 2: *sinif = "WLAN_CTX 2 NOTIFY_ALG_ADD_USER"; return pl == 80 ? NULL : "NOTIFY_ALG_ADD_USER boy";
 		case 3: *sinif = "WLAN_CTX 3 DEL_USER"; return pl == 80 ? NULL : "DEL_USER boy";
@@ -292,6 +386,14 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			case 0x20: *sinif = "MGMT REASSOC_REQ"; break;
 			case 0xc0: *sinif = "MGMT DEAUTH"; break;
 			case 0xa0: *sinif = "MGMT DISASSOC"; break;
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+			/* DERLEMEDE KAPALI (E1b onayi beklenir): Win+K'de "Kara Kutu" gorunurlugu icin P2P Probe Response TX */
+			case 0x50:
+				*sinif = "p2p: MGMT PROBE_RSP";
+				if (kk_m3c_p2p_dinle && kk_m3c_p2p_vap_id() >= 0 && (d[2] >> 4) == (unsigned int)kk_m3c_p2p_vap_id())
+					return NULL;
+				return "p2p MGMT PROBE_RSP kapali";
+#endif
 			default: return "MGMT alt tip (probe/beacon/action/...) M3c listesinde degil";
 			}
 			/* G77: G76'nin roam tek ayrilma cercevesi izni kaldirildi (bagliyken connect artik -EALREADY; ayrilma
@@ -301,6 +403,14 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 		if (nest == KK_NEST_WLAN_CTX && nsub == 0) {	/* ACTION: yalnız BlockAck (3) */
 			*sinif = "ACTION BA";
 			if (fc != 0xd0 || (d[KK_M3C_FC + 1] & 0x03)) return "ACTION FC";
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+			/* DERLEMEDE KAPALI (E1b/E2 onayi beklenir): WFA P2P Public Action (kat 4, eylem 9, OUI 50:6F:9A) */
+			if (gl >= 6 && g[0] == 4 && g[1] == 9 && g[2] == 0x50 && g[3] == 0x6f && g[4] == 0x9a &&
+			    kk_m3c_p2p_dinle && kk_m3c_p2p_vap_id() >= 0 && (d[2] >> 4) == (unsigned int)kk_m3c_p2p_vap_id()) {
+				*sinif = "p2p: ACTION PUBLIC";
+				return NULL;
+			}
+#endif
 			if (gl < 1 || g[0] != 3) return "ACTION kategori BA (3) degil";
 			return kk_m3c_adres(d, 1);
 		}

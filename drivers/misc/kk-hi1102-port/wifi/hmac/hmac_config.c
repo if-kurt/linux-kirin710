@@ -368,6 +368,7 @@ oal_uint32 hmac_config_start_vap_event(mac_vap_stru  *pst_mac_vap, oal_bool_enum
     mac_cfg_start_vap_param_stru  st_start_vap_param;
 
     /* DMAC??????netdev???? */
+    OAL_MEMZERO(&st_start_vap_param, OAL_SIZEOF(st_start_vap_param));
     st_start_vap_param.pst_net_dev = OAL_PTR_NULL;
     st_start_vap_param.en_mgmt_rate_init_flag = en_mgmt_rate_init_flag;
 #if (_PRE_MULTI_CORE_MODE_OFFLOAD_DMAC == _PRE_MULTI_CORE_MODE)
@@ -375,7 +376,7 @@ oal_uint32 hmac_config_start_vap_event(mac_vap_stru  *pst_mac_vap, oal_bool_enum
     st_start_vap_param.uc_band     = pst_mac_vap->st_channel.en_band;
     st_start_vap_param.uc_bandwidth= pst_mac_vap->st_channel.en_bandwidth;
 #endif
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     st_start_vap_param.en_p2p_mode = pst_mac_vap->en_p2p_mode;
 #endif
 
@@ -621,7 +622,7 @@ OAL_STATIC OAL_INLINE  oal_uint32 hmac_config_proxysta_check_vap_num(mac_device_
 OAL_STATIC OAL_INLINE oal_uint32  hmac_config_normal_check_vap_num(mac_device_stru *pst_mac_device, mac_cfg_add_vap_param_stru *pst_param)
 {
     wlan_vap_mode_enum_uint8   en_vap_mode;
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     wlan_p2p_mode_enum_uint8   en_p2p_mode;
 #endif
 
@@ -632,7 +633,7 @@ OAL_STATIC OAL_INLINE oal_uint32  hmac_config_normal_check_vap_num(mac_device_st
     }
 #endif
 
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     en_p2p_mode = pst_param->en_p2p_mode;
     if (WLAN_LEGACY_VAP_MODE != en_p2p_mode)
     {
@@ -794,6 +795,11 @@ oal_uint32  hmac_config_add_vap(mac_vap_stru *pst_vap, oal_uint16 us_len, oal_ui
         pst_hmac_vap->pst_p2p0_net_device = pst_param->pst_net_dev;
         pst_dev->st_p2p_info.uc_p2p0_vap_idx = pst_hmac_vap->st_vap_base_info.uc_vap_id;
     }
+#elif defined(CONFIG_KK_HI1102_M3C_P2P)
+    if (WLAN_P2P_DEV_MODE == pst_param->en_p2p_mode)
+    {
+        pst_dev->st_p2p_info.uc_p2p0_vap_idx = pst_hmac_vap->st_vap_base_info.uc_vap_id;
+    }
 #endif
     pst_hmac_vap->pst_net_device = pst_param->pst_net_dev;
 
@@ -895,6 +901,13 @@ oal_uint32  hmac_config_add_vap(mac_vap_stru *pst_vap, oal_uint16 us_len, oal_ui
     {
         hmac_config_set_max_user(&pst_hmac_vap->st_vap_base_info, 0, WLAN_P2P_GO_ASSOC_USER_MAX_NUM_SPEC);
     }
+
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+    if (WLAN_P2P_DEV_MODE == pst_param->en_p2p_mode)
+    {
+        kk_m3c_p2p_vap_ac(uc_vap_id);
+    }
+#endif
 
     /* ?????????? */
     hmac_set_rx_filter_value(&pst_hmac_vap->st_vap_base_info);
@@ -1084,6 +1097,12 @@ oal_uint32  hmac_config_del_vap(mac_vap_stru *pst_vap, oal_uint16 us_len, oal_ui
                                     WLAN_CFGID_DEL_VAP,
                                     us_len,
                                     puc_param);
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+    if (WLAN_P2P_DEV_MODE == pst_del_vap_param->en_p2p_mode)
+    {
+        kk_m3c_p2p_vap_kapa(pst_vap->uc_vap_id);
+    }
+#endif
     if (OAL_UNLIKELY(OAL_SUCC != ul_ret))
     {
         OAM_ERROR_LOG1(pst_vap->uc_vap_id, OAM_SF_CFG, "{hmac_config_del_vap::hmac_config_send_event failed[%d].}", ul_ret);
@@ -2057,7 +2076,7 @@ oal_uint32  hmac_config_set_mode(mac_vap_stru *pst_mac_vap, oal_uint16 us_len, o
 
 oal_uint32  hmac_config_set_mac_addr(mac_vap_stru *pst_mac_vap, oal_uint16 us_len, oal_uint8 *puc_param)
 {
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     mac_cfg_staion_id_param_stru    *pst_station_id_param;
     wlan_p2p_mode_enum_uint8         en_p2p_mode;
 #endif
@@ -2068,7 +2087,7 @@ oal_uint32  hmac_config_set_mac_addr(mac_vap_stru *pst_mac_vap, oal_uint16 us_le
         OAM_ERROR_LOG0(pst_mac_vap->uc_vap_id, OAM_SF_ANY, "{hmac_config_set_mac_addr::vap->mib_info is NULL !}");
         return OAL_ERR_CODE_PTR_NULL;
     }
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     /* P2P ????MAC ????mib ??????????P2P DEV ??P2P_CL/P2P_GO,P2P_DEV MAC ??????????p2p0 MIB ?? */
     pst_station_id_param = (mac_cfg_staion_id_param_stru *)puc_param;
     en_p2p_mode          = pst_station_id_param->en_p2p_mode;
@@ -10330,7 +10349,7 @@ oal_uint32 hmac_config_cancel_remain_on_channel(mac_vap_stru *pst_mac_vap, oal_u
 
     if (MAC_VAP_STATE_STA_LISTEN == pst_mac_vap->en_vap_state)
     {
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
         hmac_p2p_listen_timeout(pst_hmac_vap, pst_mac_vap);
 #endif
     }

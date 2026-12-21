@@ -2385,7 +2385,7 @@ oal_uint32 mac_vap_exit(mac_vap_stru *pst_vap)
                             pst_device->uc_vap_num);
         }
     }
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     mac_dec_p2p_num(pst_vap);
 #endif
 

@@ -282,7 +282,7 @@ OAL_STATIC oal_void hmac_fsm_init_sta(oal_void)
     g_pa_hmac_sta_fsm_func[MAC_VAP_STATE_STA_WAIT_SCAN][HMAC_FSM_INPUT_RX_MGMT]      = hmac_sta_not_up_rx_mgmt;
 #endif
 
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     g_pa_hmac_sta_fsm_func[MAC_VAP_STATE_STA_FAKE_UP][HMAC_FSM_INPUT_RX_MGMT]        = hmac_sta_not_up_rx_mgmt;
     g_pa_hmac_sta_fsm_func[MAC_VAP_STATE_STA_LISTEN][HMAC_FSM_INPUT_RX_MGMT]         = hmac_sta_not_up_rx_mgmt;
 #endif
@@ -342,7 +342,7 @@ OAL_STATIC oal_void hmac_fsm_init_sta(oal_void)
 
     //g_pa_hmac_sta_fsm_func[MAC_VAP_STATE_STA_WAIT_JOIN][HMAC_FSM_INPUT_MISC] = hmac_sta_wait_join_misc;
 
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     /* Initialize the elements in the LISTEN_REQ input column. This input is */
     /* valid in the SCAN_COMP and FAKE_UP state.                             */
     /*                                                                       */

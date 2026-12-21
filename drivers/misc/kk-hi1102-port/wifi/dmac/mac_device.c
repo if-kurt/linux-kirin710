@@ -736,9 +736,11 @@ oal_void mac_device_set_vap_id(mac_device_stru *pst_mac_device, mac_vap_stru *ps
             pst_mac_vap->uc_assoc_vap_id = 0xff;
         }
 
-    #ifdef _PRE_WLAN_FEATURE_P2P
+    #if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
         pst_mac_vap->en_p2p_mode = en_p2p_mode;
         mac_inc_p2p_num(pst_mac_vap);
+    #endif
+    #ifdef _PRE_WLAN_FEATURE_P2P
         if (IS_P2P_GO(pst_mac_vap))
         {
             for (uc_vap_tmp_idx = 0; uc_vap_tmp_idx < pst_mac_device->uc_vap_num; uc_vap_tmp_idx++)
@@ -777,7 +779,7 @@ oal_void mac_device_set_vap_id(mac_device_stru *pst_mac_device, mac_vap_stru *ps
             pst_mac_vap->uc_assoc_vap_id = 0xff;
         }
 
-    #ifdef _PRE_WLAN_FEATURE_P2P
+    #if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
         pst_mac_vap->en_p2p_mode = en_p2p_mode;
         mac_dec_p2p_num(pst_mac_vap);
     #endif

@@ -697,11 +697,23 @@ oal_uint32  wal_send_mgmt_to_host(frw_event_mem_stru *pst_event_mem)
     //pst_net_device = hmac_vap_get_net_device(pst_event->st_event_hdr.uc_vap_id);
     if (OAL_PTR_NULL == pst_net_device)
     {
-        OAM_ERROR_LOG0(pst_event->st_event_hdr.uc_vap_id, OAM_SF_ANY, "{wal_send_mgmt_to_host::get net device ptr is null!}\r\n");
-        oal_free(pst_mgmt_frame->puc_buf);
-        return OAL_ERR_CODE_PTR_NULL;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+        if ((int)pst_event->st_event_hdr.uc_vap_id == kk_m3c_p2p_vap_id())
+        {
+            pst_net_device = hmac_vap_get_net_device(pst_event->st_event_hdr.uc_vap_id);
+        }
+#endif
+        if (OAL_PTR_NULL == pst_net_device)
+        {
+            OAM_ERROR_LOG0(pst_event->st_event_hdr.uc_vap_id, OAM_SF_ANY, "{wal_send_mgmt_to_host::get net device ptr is null!}\r\n");
+            oal_free(pst_mgmt_frame->puc_buf);
+            return OAL_ERR_CODE_PTR_NULL;
+        }
     }
-    oal_dev_put(pst_net_device);
+    else
+    {
+        oal_dev_put(pst_net_device);
+    }
 
     puc_buf = pst_mgmt_frame->puc_buf;
     us_len  = pst_mgmt_frame->us_len;
@@ -776,6 +788,14 @@ oal_uint32 wal_p2p_listen_timeout(frw_event_mem_stru *pst_event_mem)
     pst_wdev                = pst_p2p_listen_expired->pst_wdev;
     ull_cookie              = pst_mac_device->st_p2p_info.ull_last_roc_id;
     st_listen_channel       = pst_p2p_listen_expired->st_listen_channel;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+    if (OAL_PTR_NULL == pst_wdev || OAL_PTR_NULL == pst_wdev->wiphy)
+    {
+        return OAL_ERR_CODE_PTR_NULL;
+    }
+    kk_m3c_p2p_roc_son_kapat();
+    kk_m3c_say(KK_M3C_S_P2P_ROC_BITTI);
+#endif
     oal_cfg80211_remain_on_channel_expired(pst_wdev,
                                         ull_cookie,
                                         &st_listen_channel,

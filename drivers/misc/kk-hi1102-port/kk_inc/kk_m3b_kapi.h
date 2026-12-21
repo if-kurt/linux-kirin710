@@ -40,6 +40,11 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
        KK_M3C_S_STA_RED, KK_M3C_S_STA_HATA,
        /* G118: cfg80211'e verilmeyip dusurulen yonetim cerceveleri (mgmt_stypes yok / wdev yok / kisa cerceve) */
        KK_M3C_S_MGMT_DUSEN,
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+       /* G122/G134 MS-MICE E0+E1a: netdev'siz P2P_DEVICE + P2P-DEV VAP + 2,4 GHz ROC sayaclari */
+       KK_M3C_S_P2P_EKLE, KK_M3C_S_P2P_SIL, KK_M3C_S_P2P_TX_RED, KK_M3C_S_P2P_KAYIT,
+       KK_M3C_S_P2P_VAP_AC, KK_M3C_S_P2P_VAP_KAPA, KK_M3C_S_P2P_ROC_IZIN, KK_M3C_S_P2P_ROC_RED, KK_M3C_S_P2P_ROC_BITTI,
+#endif
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
 int kk_m3c_sayac_yaz(char *b, int boy);
@@ -48,6 +53,17 @@ int kk_m3c_adres_denetle(const unsigned char *a1, const unsigned char *a2, const
 int kk_m3c_bssid_mi(const unsigned char *a);
 int kk_m3c_bssid_al(unsigned char *a);	/* G83: onayli BSSID'yi kopyalar; yoksa 0 */
 extern int kk_m3c_sta_sorgu;		/* G83: kk_m3b.c, get_station (cfg 483) 0/1 */
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+extern int kk_m3c_p2p_dev;		/* G122/G134: wiphy kaydinda P2P_DEVICE + mgmt_stypes + ROC ilani (0444, varsayilan 1) */
+extern int kk_m3c_p2p_dinle;		/* G134: P2P dinleme acma anahtari (0644, varsayilan 0 = kapali; 0->1 pencereyi sifirlar) */
+int kk_m3c_gecis_mesgul(void);		/* 1 = STA connect/disconnect gecisi suruyor -> ROC -EBUSY */
+void kk_m3c_p2p_vap_ac(int vap_id);
+void kk_m3c_p2p_vap_kapa(int vap_id);
+int kk_m3c_p2p_vap_id(void);		/* -1 = yok, >= 0 = aktif P2P-DEV VAP id */
+void kk_m3c_p2p_pencere_sifirla(void);
+unsigned long kk_m3c_p2p_pencere_nesil(void);
+void kk_m3c_p2p_roc_son_kapat(void);
+#endif
 /* G77 gecis kapisi (kk_m3c_gecis.h): KK_GECIS_KABUL (onay = bssid) / _BAGLIYKEN (-EALREADY) / _YUT (0, hicbir sey yapma) */
 #ifndef KK_GECIS_KABUL	/* kk_m3c_gecis.h ile ayni */
 #define KK_GECIS_KABUL		0

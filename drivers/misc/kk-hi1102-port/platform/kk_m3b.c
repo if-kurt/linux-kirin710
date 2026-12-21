@@ -250,6 +250,49 @@ static int kk_m3c_sta_sorgu_yaz(const char *v, const struct kernel_param *kp)
 }
 static const struct kernel_param_ops kk_m3c_sta_sorgu_ops = { .set = kk_m3c_sta_sorgu_yaz, .get = param_get_int };
 core_param_cb(kk_m3c_sta_sorgu, &kk_m3c_sta_sorgu_ops, &kk_m3c_sta_sorgu, 0644);
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+/*
+ * G122/G134 MS-MICE E0+E1a:
+ *  - kk_m3c_p2p_dev (0444, varsayilan 1): wiphy kaydinda netdev'siz P2P_DEVICE + mgmt_stypes (yalniz RX Action+ProbeReq) +
+ *    ROC ilani. wpa_supplicant p2p_disabled=1 ile acildigindan bu bayrak tek basina hicbir P2P VAP/TX olusturmaz.
+ *    hi1102_plat.kk_m3c_p2p_dev=0 ile eski wiphy kisitlamasina birebir donulur.
+ *  - kk_m3c_p2p_dinle (0644, varsayilan 0 = KAPALI): P2P dinleme acma anahtari. 0 iken start_p2p_device / ROC -EPERM,
+ *    HCC kapisi yeni P2P VAP/ROC tx'lerini reddeder (acik VAP'in kapanisina izin verir). 0->1 gecisi 10 dk ROC penceresini sifirlar.
+ */
+int kk_m3c_p2p_dev = 1;
+static int kk_m3c_p2p_dev_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 1)
+		return -EINVAL;
+	*(int *)kp->arg = n;
+	pr_info("kk: m3c: p2p: P2P_DEVICE (netdev'siz) %s\n", n ? "ACIK" : "kapali");
+	return 0;
+}
+static const struct kernel_param_ops kk_m3c_p2p_dev_ops = { .set = kk_m3c_p2p_dev_yaz, .get = param_get_int };
+core_param_cb(kk_m3c_p2p_dev, &kk_m3c_p2p_dev_ops, &kk_m3c_p2p_dev, 0444);
+
+int kk_m3c_p2p_dinle;
+static int kk_m3c_p2p_dinle_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, eski, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 1)
+		return -EINVAL;
+	eski = READ_ONCE(*(int *)kp->arg);
+	WRITE_ONCE(*(int *)kp->arg, n);
+	if (!eski && n) {
+		kk_m3c_p2p_pencere_sifirla();
+		pr_info("kk: m3c: p2p: dinleme ACIK (ROC penceresi 600 sn sifirlandi)\n");
+	} else {
+		pr_info("kk: m3c: p2p: dinleme %s\n", n ? "ACIK" : "KAPALI");
+	}
+	return 0;
+}
+static const struct kernel_param_ops kk_m3c_p2p_dinle_ops = { .set = kk_m3c_p2p_dinle_yaz, .get = param_get_int };
+core_param_cb(kk_m3c_p2p_dinle, &kk_m3c_p2p_dinle_ops, &kk_m3c_p2p_dinle, 0644);
+#endif
 #endif
 #include "kk_m3b_tx_liste.h"
 #ifdef CONFIG_KK_HI1102_M3C
@@ -301,6 +344,19 @@ int kk_m3b_tx_kapi(unsigned int main_type, unsigned int sub_type, unsigned int e
 			/* G61-4: sinif basina ilk KK_LOG_ILK satir, sonra dakikada en cok 1 (ozet: bastirilan sayisi); sayac kk_m3c_sayac'ta */
 			if (!kk_log_izin(kk_log_slot(kk_log_m3c_tx, kk_log_hash(sinif)), KK_LOG_ILK, KK_LOG_ARALIK_S, &bast))
 				return 0;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+			if (!strncmp(sinif, "p2p: ", 5)) {
+				if (!gizli)
+					pr_info("kk: m3c: %s izin (#%d; frw %u/%u vap %u ext %u len %u +%d): %*phN\n", sinif, n,
+						pay_len > 1 ? b[0] : 0, pay_len > 1 ? b[1] : 0, pay_len > 2 ? (b[2] >> 4) : 0,
+						ext_len, pay_len, bast, (int)min(pay_len, 160u), pay);
+				else
+					pr_info("kk: m3c: %s izin (#%d; frw %u/%u vap %u ext %u len %u; yuk basilmaz +%d)\n", sinif, n,
+						pay_len > 1 ? b[0] : 0, pay_len > 1 ? b[1] : 0, pay_len > 2 ? (b[2] >> 4) : 0,
+						ext_len, pay_len, bast);
+				return 0;
+			}
+#endif
 			if (!gizli) {
 				pr_info("kk: m3c: HCC tx M3c #%d: %s; frw %u/%u ext %u len %u (+%d satir bastirildi): %*phN\n", n, sinif,
 					pay_len > 1 ? b[0] : 0, pay_len > 1 ? b[1] : 0, ext_len, pay_len, bast,
@@ -310,6 +366,14 @@ int kk_m3b_tx_kapi(unsigned int main_type, unsigned int sub_type, unsigned int e
 #else
 			if (!kk_log_izin(kk_log_slot(kk_log_m3c_tx, kk_log_hash(sinif)), KK_LOG_ILK, KK_LOG_ARALIK_S, &bast))
 				return 0;
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+			if (!strncmp(sinif, "p2p: ", 5)) {
+				pr_info("kk: m3c: %s izin (#%d; frw %u/%u vap %u ext %u len %u; yuk basilmaz +%d)\n", sinif, n,
+					pay_len > 1 ? b[0] : 0, pay_len > 1 ? b[1] : 0, pay_len > 2 ? (b[2] >> 4) : 0,
+					ext_len, pay_len, bast);
+				return 0;
+			}
+#endif
 #endif
 			/* cihaz: M3c turlerinin yuku basilmaz (SSID / BSSID / anahtar / IP) */
 			pr_info("kk: m3c: HCC tx M3c #%d: %s; frw %u/%u ext %u len %u (yuk basilmaz; +%d satir bastirildi)\n", n, sinif,
@@ -325,6 +389,10 @@ int kk_m3b_tx_kapi(unsigned int main_type, unsigned int sub_type, unsigned int e
 				(ext_len == 58 && pay_len > 22) ? b[22] : 0xff);
 			return 0;
 		}
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+		if (!strncmp(sinif, "p2p: ", 5))
+			pr_err("kk: m3c: %s RED: %s (vap %u len %u)\n", sinif, n3, pay_len > 2 ? (b[2] >> 4) : 0, pay_len);
+#endif
 		neden = n3;
 	}
 #endif

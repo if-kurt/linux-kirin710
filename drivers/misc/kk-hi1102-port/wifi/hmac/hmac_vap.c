@@ -489,7 +489,7 @@ oal_uint32  hmac_vap_destroy(hmac_vap_stru *pst_hmac_vap)
 #endif
 
     /* ??down vap */
-#ifdef _PRE_WLAN_FEATURE_P2P
+#if defined(_PRE_WLAN_FEATURE_P2P) || defined(CONFIG_KK_HI1102_M3C_P2P)
     st_down_vap.en_p2p_mode = pst_hmac_vap->st_vap_base_info.en_p2p_mode;
 #endif
     st_down_vap.pst_net_dev = pst_hmac_vap->pst_net_device;

@@ -313,6 +313,7 @@ static int kk_w_durum;
 #ifdef CONFIG_KK_HI1102_M3C_P2P
 static u64 kk_p2p_roc_cookie;
 static int kk_p2p_vap_ac_n, kk_p2p_vap_kapa_n, kk_p2p_roc_n, kk_p2p_cancel_n, kk_p2p_prbreq_n;
+static int kk_p2p_app_ie_n, kk_p2p_prbrsp_n;
 #endif
 #endif
 static void kk_mq_sun(void)
@@ -579,6 +580,12 @@ static void kk_mq_h2d_tek(const u8 *b, unsigned int n)
 			kk_p2p_cancel_n++;
 			SK("M3c: P2P H2D CANCEL_ROC #%d (cfg 491) us_len %u (4.9 duzeni 112) frw_vap %u",
 			   kk_p2p_cancel_n, cl, fv);
+		} else if (cid == 314 && cl >= 8 && c[4] == 2) {
+			unsigned int iel = get_unaligned_le32(c);
+
+			kk_p2p_app_ie_n++;
+			SK("M3c: P2P H2D APP_IE(PROBE_RSP) #%d (cfg 314 tip 2) us_len %u ie_len %u frw_vap %u",
+			   kk_p2p_app_ie_n, cl, iel, fv);
 		}
 	}
 #endif
@@ -601,8 +608,8 @@ static void kk_mq_h2d_tek(const u8 *b, unsigned int n)
 
 			kk_p2p_roc_n++;
 			kk_p2p_roc_cookie = ck;
-			SK("M3c: P2P H2D SCAN_REQ(P2P_LISTEN) #%d: ch %u band %u dur %u ms p2p0_scan %u vap %u cookie %llu",
-			   kk_p2p_roc_n, p[324], p[325], st, p[321] & 1, p[503], ck);
+			SK("M3c: P2P H2D SCAN_REQ(P2P_LISTEN) #%d: ch %u band %u dur %u ms p2p0_scan %u listen_ch %u vap %u cookie %llu",
+			   kk_p2p_roc_n, p[324], p[325], st, p[321] & 1, p[10], p[503], ck);
 			kk_mq_ekle(10, b[63] >> 4, p[324], 0);
 			if (st != 444)	/* 444 ms: QEMU roc-cancel sinamasi icin SCAN_COMP bekletilir */
 				kk_mq_ekle(9, b[63] >> 4, p[324], 0);
@@ -1086,6 +1093,11 @@ static void kk_m3c_h2d_cerceve(const u8 *b, unsigned int n)
 	} else if (fc == 0xc0 || fc == 0xa0) {
 		kk_m3c_deauth_n++;
 		SK("M3c: H2D %s #%d (neden %u) — yanit yok", fc == 0xc0 ? "DEAUTH" : "DISASSOC", kk_m3c_deauth_n, b[64] | (b[65] << 8));
+#ifdef CONFIG_KK_HI1102_M3C_P2P
+	} else if (fc == 0x50) {
+		kk_p2p_prbrsp_n++;
+		SK("M3c: P2P H2D PROBE_RSP #%d (vap %u, govde %u B)", kk_p2p_prbrsp_n, vap, n - 64);
+#endif
 	}
 }
 #endif

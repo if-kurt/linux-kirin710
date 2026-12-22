@@ -37,6 +37,9 @@ extern "C" {
 #if (_PRE_MULTI_CORE_MODE_OFFLOAD_DMAC == _PRE_MULTI_CORE_MODE)&&(_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)
 #include "plat_pm_wlan.h"
 #endif
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+#include "kk_p2p_e1b.h"
+#endif
 
 #undef  THIS_FILE_ID
 #define THIS_FILE_ID OAM_FILE_ID_WAL_LINUX_RX_RSP_C
@@ -720,6 +723,15 @@ oal_uint32  wal_send_mgmt_to_host(frw_event_mem_stru *pst_event_mem)
     l_freq  = pst_mgmt_frame->l_freq;
     uc_rssi = pst_mgmt_frame->uc_rssi;
 
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+    if ((int)pst_event->st_event_hdr.uc_vap_id == kk_m3c_p2p_vap_id() &&
+        kk_p2p_e1b_prbreq_p2p_var(puc_buf, us_len))
+    {
+        kk_m3c_p2p_prbreq_kaydet(puc_buf + 10);
+        kk_m3c_say(KK_M3C_S_P2P_PRBREQ_RX);
+    }
+#endif
+
     pst_ieee80211_mgmt = (oal_ieee80211_mgmt *)puc_buf;
     /* ?????????????????????????????? */
     ul_ret = oal_cfg80211_rx_mgmt(pst_net_device, l_freq, uc_rssi, puc_buf, us_len, GFP_ATOMIC);
@@ -794,6 +806,9 @@ oal_uint32 wal_p2p_listen_timeout(frw_event_mem_stru *pst_event_mem)
         return OAL_ERR_CODE_PTR_NULL;
     }
     kk_m3c_p2p_roc_son_kapat();
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+    kk_m3c_p2p_roc_kanal_ayarla(0);
+#endif
     kk_m3c_say(KK_M3C_S_P2P_ROC_BITTI);
 #endif
     oal_cfg80211_remain_on_channel_expired(pst_wdev,

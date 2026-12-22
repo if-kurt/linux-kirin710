@@ -44,6 +44,10 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
        /* G122/G134 MS-MICE E0+E1a: netdev'siz P2P_DEVICE + P2P-DEV VAP + 2,4 GHz ROC sayaclari */
        KK_M3C_S_P2P_EKLE, KK_M3C_S_P2P_SIL, KK_M3C_S_P2P_TX_RED, KK_M3C_S_P2P_KAYIT,
        KK_M3C_S_P2P_VAP_AC, KK_M3C_S_P2P_VAP_KAPA, KK_M3C_S_P2P_ROC_IZIN, KK_M3C_S_P2P_ROC_RED, KK_M3C_S_P2P_ROC_BITTI,
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+       /* G135 MS-MICE E1b: cfg 314 tip 2 APP_IE, P2P ProbeReq RX, WCTX 8 ProbeRsp TX ve RED sayaclari */
+       KK_M3C_S_P2P_APP_IE, KK_M3C_S_P2P_PRBREQ_RX, KK_M3C_S_P2P_PRBRSP_TX, KK_M3C_S_P2P_PRBRSP_RED,
+#endif
 #endif
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
@@ -63,6 +67,20 @@ int kk_m3c_p2p_vap_id(void);		/* -1 = yok, >= 0 = aktif P2P-DEV VAP id */
 void kk_m3c_p2p_pencere_sifirla(void);
 unsigned long kk_m3c_p2p_pencere_nesil(void);
 void kk_m3c_p2p_roc_son_kapat(void);
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+void kk_m3c_p2p_mac_ayarla(const unsigned char *mac);
+void kk_m3c_p2p_mac_temizle(void);
+int  kk_m3c_p2p_mac_mi(const unsigned char *mac);
+void kk_m3c_p2p_roc_kanal_ayarla(int ch);
+int  kk_m3c_p2p_roc_kanal(void);
+void kk_m3c_p2p_prbreq_kaydet(const unsigned char *sa);
+int  kk_m3c_p2p_hedef_izinli(const unsigned char *da);
+int  kk_m3c_p2p_prbreq_hiz_doldu(void);
+int  kk_m3c_p2p_wal_hiz_al(void);
+int  kk_m3c_p2p_hcc_hiz_izinli(void);
+void kk_m3c_p2p_pencere_baslat(void);
+int  kk_m3c_p2p_pencere_aktif(void);
+#endif
 #endif
 /* G77 gecis kapisi (kk_m3c_gecis.h): KK_GECIS_KABUL (onay = bssid) / _BAGLIYKEN (-EALREADY) / _YUT (0, hicbir sey yapma) */
 #ifndef KK_GECIS_KABUL	/* kk_m3c_gecis.h ile ayni */

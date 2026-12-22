@@ -10,6 +10,7 @@
 #include "hmac_vap.h"
 #include "hmac_fsm.h"
 #include "hmac_config.h"
+#include "hmac_mgmt_bss_comm.h"
 #include "hmac_p2p.h"
 
 #undef  THIS_FILE_ID
@@ -149,6 +150,12 @@ oal_uint32 hmac_p2p_send_listen_expired_to_device(hmac_vap_stru *pst_hmac_vap)
     BUILD_BUG_ON(OAL_SIZEOF(mac_scan_req_stru) != 520);
     BUILD_BUG_ON(offsetof(mac_scan_req_stru, uc_scan_func) != 502);
     BUILD_BUG_ON(offsetof(mac_scan_req_stru, uc_vap_id) != 503);
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+    BUILD_BUG_ON(OAL_SIZEOF(oal_app_ie_stru) != 504);
+    BUILD_BUG_ON(offsetof(oal_app_ie_stru, en_app_ie_type) != 4);
+    BUILD_BUG_ON(offsetof(oal_app_ie_stru, auc_ie) != 8);
+    BUILD_BUG_ON(offsetof(mac_scan_req_stru, uc_p2p0_listen_channel) != 10);
+#endif
 
     if (OAL_PTR_NULL == pst_hmac_vap)
         return OAL_ERR_CODE_PTR_NULL;
@@ -171,3 +178,37 @@ oal_uint32 hmac_p2p_send_listen_expired_to_device(hmac_vap_stru *pst_hmac_vap)
     }
     return ul_ret;
 }
+
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+/* G135 E1b: send validated Probe Response (WCTX 8 MGMT) on P2P-DEV VAP during active ROC. */
+oal_uint32 kk_p2p_e1b_tx_prbrsp(mac_vap_stru *pst_mac_vap, const oal_uint8 *puc_frame, oal_uint16 us_len)
+{
+    oal_netbuf_stru *pst_netbuf;
+    mac_tx_ctl_stru *pst_tx_ctl;
+    oal_uint32       ul_ret;
+
+    if (OAL_PTR_NULL == pst_mac_vap || OAL_PTR_NULL == puc_frame || us_len < 36 || us_len > 512)
+        return OAL_ERR_CODE_INVALID_CONFIG;
+
+    pst_netbuf = (oal_netbuf_stru *)OAL_MEM_NETBUF_ALLOC(OAL_NORMAL_NETBUF, WLAN_MEM_NETBUF_SIZE2, OAL_NETBUF_PRIORITY_MID);
+    if (OAL_PTR_NULL == pst_netbuf)
+        return OAL_ERR_CODE_ALLOC_MEM_FAIL;
+
+    OAL_MEM_NETBUF_TRACE(pst_netbuf, OAL_TRUE);
+    OAL_MEMZERO(oal_netbuf_cb(pst_netbuf), OAL_NETBUF_CB_SIZE());
+    oal_memcopy((oal_uint8 *)OAL_NETBUF_HEADER(pst_netbuf), puc_frame, us_len);
+    oal_netbuf_put(pst_netbuf, us_len);
+
+    pst_tx_ctl = (mac_tx_ctl_stru *)oal_netbuf_cb(pst_netbuf);
+    pst_tx_ctl->us_mpdu_len      = us_len;
+    pst_tx_ctl->us_tx_user_idx   = 0xF;
+    pst_tx_ctl->bit_need_rsp     = OAL_FALSE;
+    pst_tx_ctl->bit_is_vipframe  = OAL_TRUE;
+    pst_tx_ctl->bit_is_needretry = OAL_TRUE;
+
+    ul_ret = hmac_tx_mgmt_send_event(pst_mac_vap, pst_netbuf, us_len);
+    if (OAL_SUCC != ul_ret)
+        oal_netbuf_free(pst_netbuf);
+    return ul_ret;
+}
+#endif

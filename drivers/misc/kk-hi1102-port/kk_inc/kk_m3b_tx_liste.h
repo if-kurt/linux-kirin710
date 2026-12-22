@@ -146,6 +146,9 @@ static const char *kk_m3b_tx_izinli(unsigned int main_type, unsigned int sub_typ
 #ifdef CONFIG_KK_HI1102_M3C_P2P
 #define KK_M3C_P2P_CANCEL_ROC_BOY	112	/* 4.9 mac_p2p_info_stru (arm64 LP64); dmac puc_param'i okumaz, sifir dolgulu */
 static inline int kk_p2p_sosyal_kanal(unsigned int ch) { return ch == 1 || ch == 6 || ch == 11; }
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+#include "kk_p2p_e1b.h"
+#endif
 #endif
 extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c (0/1/2) */
 
@@ -221,9 +224,22 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 	case 314:	/* SET_WPS_P2P_IE: 1 PROBE_REQ (pasifte etkisiz), 3 ASSOC_REQ (wpa_s IE'leri: RSN/ext cap) */
 		*sinif = "cfg 314 APP_IE"; *gizli = 1;
 #ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
-		/* DERLEMEDE KAPALI (E1b onayi beklenir): Win+K gorunurlugu icin P2P Probe Response IE sablonu (OAL_APP_PROBE_RSP_IE=2) */
-		if (ul >= 8 && b[4] == 2 && p2p_bu && kk_m3c_p2p_dinle)
-			return NULL;
+		/* G135 E1b (onayli): yalniz P2P-DEV VAP icin OAL_APP_PROBE_RSP_IE (tip 2); temizleme (len=0) her zaman,
+		 * yukleme yalniz dinle=1 penceresinde ve yalniz bizim P2P+WSC(MICE)+WFD ("Kara Kutu") IE icerigiyle. */
+		if (ul >= 8 && b[4] == 2) {
+			unsigned int ie_len = kk_u32(b);
+
+			*sinif = "p2p: cfg 314 APP_IE(PROBE_RSP)";
+			if (!p2p_bu)
+				return "p2p APP_IE(2) P2P VAP degil";
+			if (ie_len > KK_P2P_E1B_APP_IE_MAX || 8u + ie_len > ul)
+				return "p2p APP_IE(2) boy tutarsiz";
+			if (ie_len == 0)
+				return NULL;
+			if (!kk_m3c_p2p_dinle || !kk_m3c_p2p_pencere_aktif())
+				return "p2p APP_IE(2) dinleme/pencere kapali";
+			return kk_p2p_e1b_app_ie_dogrula(b + 8, ie_len);
+		}
 #endif
 		return (ul >= 8 && (b[4] == 1 || b[4] == 3)) ? NULL : "SET_WPS_P2P_IE tip (1/3 disi)";
 	case 484:	/* CONNECT_REQ: 4.9 düzeni 44 B; WEP yok, MFP yok, WPS yok, 11R dolgusu 0; auth OPEN(0)/AUTOMATIC(8) */
@@ -326,7 +342,15 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			if (p[1] != 0) return "p2p SCAN_REQ PASIF degil";
 			if (p[3] != 0) return "p2p SCAN_REQ ssid_num != 0";
 			if (p[313] != 0) return "p2p SCAN_REQ probe sayisi != 0";
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+			if (!kk_m3c_p2p_pencere_aktif()) return "p2p SCAN_REQ 600 sn pencere doldu";
+			if (p[321] & 1) {
+				if (!kk_p2p_sosyal_kanal(p[10]) || p[10] != p[324])
+					return "p2p SCAN_REQ listen_channel kanal ile uyusmuyor";
+			}
+#else
 			if (p[321] & 1) return "p2p SCAN_REQ bit_is_p2p0_scan != 0";
+#endif
 			if (p[496] != 1) return "p2p SCAN_REQ kanal sayisi != 1";
 			if (p[325] != 0) return "p2p SCAN_REQ band != 0 (2,4 GHz)";
 			if (!kk_p2p_sosyal_kanal(p[324])) return "p2p SCAN_REQ kanal 1/6/11 disi";
@@ -387,12 +411,35 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			case 0xc0: *sinif = "MGMT DEAUTH"; break;
 			case 0xa0: *sinif = "MGMT DISASSOC"; break;
 #ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
-			/* DERLEMEDE KAPALI (E1b onayi beklenir): Win+K'de "Kara Kutu" gorunurlugu icin P2P Probe Response TX */
-			case 0x50:
+			/* G135 E1b (onayli): yalniz dinle=1 penceresinde, P2P VAP, aktif ROC ch 1/6/11, gorulen P2P ProbeReq
+			 * esine, bizim P2P+WSC(MICE)+WFD ("Kara Kutu") IE icerigiyle, saniyede <= 10 Probe Response TX. */
+			case 0x50: {
+				int p2p_v = kk_m3c_p2p_vap_id();
+				int rch = kk_m3c_p2p_roc_kanal();
+				const char *er;
+
 				*sinif = "p2p: MGMT PROBE_RSP";
-				if (kk_m3c_p2p_dinle && kk_m3c_p2p_vap_id() >= 0 && (d[2] >> 4) == (unsigned int)kk_m3c_p2p_vap_id())
-					return NULL;
-				return "p2p MGMT PROBE_RSP kapali";
+				if (!kk_m3c_p2p_dinle || !kk_m3c_p2p_pencere_aktif())
+					return "p2p PROBE_RSP dinleme/pencere kapali";
+				if (p2p_v < 0 || (d[2] >> 4) != (unsigned int)p2p_v)
+					return "p2p PROBE_RSP P2P VAP degil";
+				if (!kk_p2p_sosyal_kanal((unsigned int)rch))
+					return "p2p PROBE_RSP aktif ROC 1/6/11 yok";
+				if (len > KK_M3C_GOVDE + KK_P2P_E1B_PRBRSP_MAX)
+					return "p2p PROBE_RSP boy asimi";
+				if (d[KK_M3C_A1] & 1)
+					return "p2p PROBE_RSP DA tekil degil";
+				if (!kk_m3c_p2p_hedef_izinli(d + KK_M3C_A1))
+					return "p2p PROBE_RSP hedef P2P ProbeReq gorulmedi";
+				if (!kk_m3c_p2p_mac_mi(d + KK_M3C_A2) || !kk_m3c_p2p_mac_mi(d + KK_M3C_A3))
+					return "p2p PROBE_RSP SA/BSSID P2P MAC degil";
+				er = kk_p2p_e1b_prbrsp_dogrula(g, gl, rch);
+				if (er)
+					return er;
+				if (!kk_m3c_p2p_hcc_hiz_izinli())
+					return "p2p PROBE_RSP hiz siniri (>10/sn)";
+				return NULL;
+			}
 #endif
 			default: return "MGMT alt tip (probe/beacon/action/...) M3c listesinde degil";
 			}
@@ -403,8 +450,8 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 		if (nest == KK_NEST_WLAN_CTX && nsub == 0) {	/* ACTION: yalnız BlockAck (3) */
 			*sinif = "ACTION BA";
 			if (fc != 0xd0 || (d[KK_M3C_FC + 1] & 0x03)) return "ACTION FC";
-#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
-			/* DERLEMEDE KAPALI (E1b/E2 onayi beklenir): WFA P2P Public Action (kat 4, eylem 9, OUI 50:6F:9A) */
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E2
+			/* ERTELENDI (derlemede kapali): WFA P2P Public Action (kat 4, eylem 9, OUI 50:6F:9A) */
 			if (gl >= 6 && g[0] == 4 && g[1] == 9 && g[2] == 0x50 && g[3] == 0x6f && g[4] == 0x9a &&
 			    kk_m3c_p2p_dinle && kk_m3c_p2p_vap_id() >= 0 && (d[2] >> 4) == (unsigned int)kk_m3c_p2p_vap_id()) {
 				*sinif = "p2p: ACTION PUBLIC";

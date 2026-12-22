@@ -70,6 +70,10 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 	[KK_M3C_S_P2P_VAP_AC] = "p2p_vap_ac", [KK_M3C_S_P2P_VAP_KAPA] = "p2p_vap_kapa",
 	[KK_M3C_S_P2P_ROC_IZIN] = "roc_izin", [KK_M3C_S_P2P_ROC_RED] = "roc_red",
 	[KK_M3C_S_P2P_ROC_BITTI] = "roc_bitti",
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+	[KK_M3C_S_P2P_APP_IE] = "p2p_app_ie", [KK_M3C_S_P2P_PRBREQ_RX] = "p2p_prbreq_rx",
+	[KK_M3C_S_P2P_PRBRSP_TX] = "p2p_prbrsp_tx", [KK_M3C_S_P2P_PRBRSP_RED] = "p2p_prbrsp_red",
+#endif
 #endif
 };
 
@@ -262,6 +266,39 @@ int kk_m3c_bssid_mi(const unsigned char *a)
 #ifdef CONFIG_KK_HI1102_M3C_P2P
 static atomic_t kk_p2p_vap = ATOMIC_INIT(-1);
 static atomic_long_t kk_p2p_nesil = ATOMIC_LONG_INIT(0);
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+#define KK_P2P_ES_N		16
+#define KK_P2P_ES_TTL_MS	2000ULL
+#define KK_P2P_HIZ_N		10
+#define KK_P2P_HIZ_MS		1000ULL
+#define KK_P2P_PENCERE_MS	600000ULL
+
+static DEFINE_SPINLOCK(kk_p2p_e1b_kilit);
+static u8 kk_p2p_mac[ETH_ALEN];
+static bool kk_p2p_mac_var;
+static atomic_t kk_p2p_roc_ch = ATOMIC_INIT(0);
+static u64 kk_p2p_pencere_bas;
+static bool kk_p2p_pencere_var;
+static struct { u8 mac[ETH_ALEN]; u64 ms; bool var; } kk_p2p_es[KK_P2P_ES_N];
+static unsigned int kk_p2p_es_yaz;
+static u64 kk_p2p_rx_ts[KK_P2P_HIZ_N], kk_p2p_wal_ts[KK_P2P_HIZ_N], kk_p2p_hcc_ts[KK_P2P_HIZ_N];
+static unsigned int kk_p2p_rx_n, kk_p2p_wal_n, kk_p2p_hcc_n;
+
+static u64 kk_p2p_ms64(void) { return jiffies64_to_msecs(get_jiffies_64()); }
+
+static int kk_p2p_hiz_slot_al(u64 *ts, unsigned int *yaz, u64 now)
+{
+	unsigned int i, say = 0;
+
+	for (i = 0; i < KK_P2P_HIZ_N; i++)
+		if (ts[i] && now >= ts[i] && (now - ts[i]) < KK_P2P_HIZ_MS)
+			say++;
+	if (say >= KK_P2P_HIZ_N)
+		return 0;
+	ts[(*yaz)++ % KK_P2P_HIZ_N] = now;
+	return 1;
+}
+#endif
 
 int kk_m3c_gecis_mesgul(void)
 {
@@ -293,12 +330,177 @@ int kk_m3c_p2p_vap_id(void)
 void kk_m3c_p2p_pencere_sifirla(void)
 {
 	atomic_long_inc(&kk_p2p_nesil);
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+	{
+		unsigned long f;
+
+		spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+		kk_p2p_pencere_var = false;
+		kk_p2p_pencere_bas = 0;
+		memset(kk_p2p_es, 0, sizeof(kk_p2p_es));
+		memset(kk_p2p_rx_ts, 0, sizeof(kk_p2p_rx_ts));
+		memset(kk_p2p_wal_ts, 0, sizeof(kk_p2p_wal_ts));
+		memset(kk_p2p_hcc_ts, 0, sizeof(kk_p2p_hcc_ts));
+		kk_p2p_es_yaz = kk_p2p_rx_n = kk_p2p_wal_n = kk_p2p_hcc_n = 0;
+		spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	}
+#endif
 }
 
 unsigned long kk_m3c_p2p_pencere_nesil(void)
 {
 	return (unsigned long)atomic_long_read(&kk_p2p_nesil);
 }
+
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+void kk_m3c_p2p_mac_ayarla(const unsigned char *mac)
+{
+	unsigned long f;
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	if (mac && is_valid_ether_addr(mac)) {
+		ether_addr_copy(kk_p2p_mac, mac);
+		kk_p2p_mac_var = true;
+	} else {
+		memset(kk_p2p_mac, 0, ETH_ALEN);
+		kk_p2p_mac_var = false;
+	}
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+}
+
+void kk_m3c_p2p_mac_temizle(void)
+{
+	kk_m3c_p2p_mac_ayarla(NULL);
+}
+
+int kk_m3c_p2p_mac_mi(const unsigned char *mac)
+{
+	unsigned long f;
+	int ok;
+
+	if (!mac)
+		return 0;
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	ok = kk_p2p_mac_var && ether_addr_equal(mac, kk_p2p_mac);
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return ok;
+}
+
+void kk_m3c_p2p_roc_kanal_ayarla(int ch)
+{
+	atomic_set(&kk_p2p_roc_ch, ch);
+}
+
+int kk_m3c_p2p_roc_kanal(void)
+{
+	return atomic_read(&kk_p2p_roc_ch);
+}
+
+void kk_m3c_p2p_pencere_baslat(void)
+{
+	unsigned long f;
+	u64 now = kk_p2p_ms64();
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	if (!kk_p2p_pencere_var) {
+		kk_p2p_pencere_var = true;
+		kk_p2p_pencere_bas = now;
+	}
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+}
+
+int kk_m3c_p2p_pencere_aktif(void)
+{
+	unsigned long f;
+	u64 now = kk_p2p_ms64();
+	int ok;
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	ok = !kk_p2p_pencere_var || (now >= kk_p2p_pencere_bas && (now - kk_p2p_pencere_bas) <= KK_P2P_PENCERE_MS);
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return ok;
+}
+
+void kk_m3c_p2p_prbreq_kaydet(const unsigned char *sa)
+{
+	unsigned long f;
+	u64 now = kk_p2p_ms64();
+	int i;
+
+	if (!sa || (sa[0] & 1))
+		return;
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	kk_p2p_rx_ts[kk_p2p_rx_n++ % KK_P2P_HIZ_N] = now;
+	for (i = 0; i < KK_P2P_ES_N; i++) {
+		if (kk_p2p_es[i].var && ether_addr_equal(kk_p2p_es[i].mac, sa)) {
+			kk_p2p_es[i].ms = now;
+			spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+			return;
+		}
+	}
+	i = (int)(kk_p2p_es_yaz++ % KK_P2P_ES_N);
+	ether_addr_copy(kk_p2p_es[i].mac, sa);
+	kk_p2p_es[i].ms = now;
+	kk_p2p_es[i].var = true;
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+}
+
+int kk_m3c_p2p_hedef_izinli(const unsigned char *da)
+{
+	unsigned long f;
+	u64 now = kk_p2p_ms64();
+	int i, ok = 0;
+
+	if (!da || (da[0] & 1))
+		return 0;
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	for (i = 0; i < KK_P2P_ES_N; i++) {
+		if (kk_p2p_es[i].var && ether_addr_equal(kk_p2p_es[i].mac, da) &&
+		    now >= kk_p2p_es[i].ms && (now - kk_p2p_es[i].ms) <= KK_P2P_ES_TTL_MS) {
+			ok = 1;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return ok;
+}
+
+int kk_m3c_p2p_prbreq_hiz_doldu(void)
+{
+	unsigned long f;
+	u64 now = kk_p2p_ms64();
+	unsigned int i, say = 0;
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	for (i = 0; i < KK_P2P_HIZ_N; i++)
+		if (kk_p2p_rx_ts[i] && now >= kk_p2p_rx_ts[i] && (now - kk_p2p_rx_ts[i]) < KK_P2P_HIZ_MS)
+			say++;
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return say >= KK_P2P_HIZ_N;
+}
+
+int kk_m3c_p2p_wal_hiz_al(void)
+{
+	unsigned long f;
+	int ok;
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	ok = kk_p2p_hiz_slot_al(kk_p2p_wal_ts, &kk_p2p_wal_n, kk_p2p_ms64());
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return ok;
+}
+
+int kk_m3c_p2p_hcc_hiz_izinli(void)
+{
+	unsigned long f;
+	int ok;
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	ok = kk_p2p_hiz_slot_al(kk_p2p_hcc_ts, &kk_p2p_hcc_n, kk_p2p_ms64());
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return ok;
+}
+#endif
 #endif
 
 /* hedef IPv4 wlan0'ın (birincil) alt ağında mı */

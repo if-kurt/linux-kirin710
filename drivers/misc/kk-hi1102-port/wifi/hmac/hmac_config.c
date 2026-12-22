@@ -7274,11 +7274,15 @@ oal_uint32 hmac_config_set_app_ie_to_vap(mac_vap_stru           *pst_mac_vap,
         /* ????OAL_APP_BEACON_IE??OAL_APP_PROBE_REQ_IE??OAL_APP_PROBE_RSP_IE ????????????device */
         return OAL_SUCC;
     }
+    OAL_MEMZERO(&st_tmp_app_ie, OAL_SIZEOF(st_tmp_app_ie));
     st_tmp_app_ie.en_app_ie_type    = pst_app_ie->en_app_ie_type;
     st_tmp_app_ie.ul_ie_len         = pst_app_ie->ul_ie_len;
 
     /* ????????ie????????????????auc_buffer ????????????????????DMAC */
-    oal_memcopy(st_tmp_app_ie.auc_ie, pst_app_ie->auc_ie, pst_app_ie->ul_ie_len);
+    if (pst_app_ie->ul_ie_len > 0)
+    {
+        oal_memcopy(st_tmp_app_ie.auc_ie, pst_app_ie->auc_ie, pst_app_ie->ul_ie_len);
+    }
 
     /***************************************************************************
      ????????DMAC??, ????DMAC????

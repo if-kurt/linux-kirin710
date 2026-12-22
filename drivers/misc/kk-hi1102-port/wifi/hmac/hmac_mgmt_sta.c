@@ -1140,6 +1140,11 @@ OAL_STATIC oal_void  hmac_cfg80211_prepare_listen_req_param(mac_scan_req_stru *p
     pst_scan_params->us_scan_time    = (oal_uint16)pst_remain_on_channel->ul_listen_duration;
     pst_scan_params->p_fn_cb         = hmac_p2p_listen_comp_cb;
     pst_scan_params->ull_cookie      = pst_remain_on_channel->ull_cookie;
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+    /* G135 E1b: dmac_scan sets uc_p2p_listen_channel only when bit_is_p2p0_scan is true (still passive, 0 probes). */
+    pst_scan_params->bit_is_p2p0_scan       = OAL_TRUE;
+    pst_scan_params->uc_p2p0_listen_channel = pst_remain_on_channel->uc_listen_channel;
+#endif
 
     return;
 }

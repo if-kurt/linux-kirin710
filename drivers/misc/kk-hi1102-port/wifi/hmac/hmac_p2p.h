@@ -84,6 +84,9 @@ extern oal_uint32 hmac_p2p_send_listen_expired_to_host(hmac_vap_stru *pst_hmac_v
 extern oal_uint32 hmac_p2p_send_listen_expired_to_device(hmac_vap_stru *pst_hmac_vap);
 extern oal_uint32 hmac_p2p_check_can_enter_state(mac_vap_stru *pst_mac_vap,
                                             hmac_fsm_input_type_enum_uint8 en_input_req);
+#ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
+extern oal_uint32 kk_p2p_e1b_tx_prbrsp(mac_vap_stru *pst_mac_vap, const oal_uint8 *puc_frame, oal_uint16 us_len);
+#endif
 #endif
 #ifdef _PRE_WLAN_FEATURE_P2P
 extern oal_uint32 hmac_add_p2p_cl_vap(mac_vap_stru *pst_vap, oal_uint16 us_len, oal_uint8 *puc_param);

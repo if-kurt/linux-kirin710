@@ -942,6 +942,19 @@ config KK_HI1102_M3C_P2P
 	  (hi1102_plat.kk_m3c_p2p_dinle=0) and opens only on explicit user-space
 	  enable. Keeps -U_PRE_WLAN_FEATURE_P2P intact and leaves mgmt_tx disabled.
 
+config KK_HI1102_M3C_P2P_E1B
+	bool "Kara Kutu: Hi1102 M3c E1b P2P Probe Response IE and TX (listen off by default)"
+	depends on KK_HI1102_M3C_P2P
+	default n
+	help
+	  Kara Kutu (G135, MS-MICE E1b): permits cfg 314 OAL_APP_PROBE_RSP_IE
+	  (type 2) and WCTX 8 Probe Response (FC 0x50) exclusively on the
+	  P2P-DEV VAP while hi1102_plat.kk_m3c_p2p_dinle=1 (<= 600 s window,
+	  <= 50% duty cycle, channels 1/6/11 only, <= 10 responses/s, only to
+	  peers seen sending a P2P-IE Probe Request, device name "Kara Kutu"
+	  with WSC/MS-MICE, P2P and WFD sink IEs). Public Action P2P TX remains
+	  disabled and compiled out.
+
 config KK_HI6523_O1
 	bool "Kara Kutu: hi6523 reader also reads STATUS0 (0x06) and 0x8E"
 	depends on KK_HI6523_OKU

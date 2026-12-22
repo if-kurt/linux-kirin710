@@ -32,6 +32,9 @@
 #include "kk_m3b_kapi.h"
 #include "kk_m3b_log.h"
 #include "kk_m3c_gecis.h"
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+#include "kk_mice_mdns.h"
+#endif
 
 static u8 kk_kendi[ETH_ALEN];
 static bool kk_kendi_var;
@@ -73,6 +76,9 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 #ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
 	[KK_M3C_S_P2P_APP_IE] = "p2p_app_ie", [KK_M3C_S_P2P_PRBREQ_RX] = "p2p_prbreq_rx",
 	[KK_M3C_S_P2P_PRBRSP_TX] = "p2p_prbrsp_tx", [KK_M3C_S_P2P_PRBRSP_RED] = "p2p_prbrsp_red",
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+	[KK_M3C_S_MDNS_TX] = "mdns_tx", [KK_M3C_S_MDNS_RED] = "mdns_red",
+#endif
 #endif
 #endif
 };
@@ -286,6 +292,36 @@ static unsigned int kk_p2p_rx_n, kk_p2p_wal_n, kk_p2p_hcc_n;
 
 static u64 kk_p2p_ms64(void) { return jiffies64_to_msecs(get_jiffies_64()); }
 
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+static u64 kk_mdns_xmit_ts[KK_MICE_MDNS_MAX_SN], kk_mdns_hcc_ts[KK_MICE_MDNS_MAX_SN];
+static unsigned int kk_mdns_xmit_n, kk_mdns_hcc_n;
+
+static int kk_mdns_hiz_slot_al(u64 *ts, unsigned int *yaz, u64 now)
+{
+	unsigned int i, say = 0;
+
+	for (i = 0; i < KK_MICE_MDNS_MAX_SN; i++)
+		if (ts[i] && now >= ts[i] && (now - ts[i]) < KK_P2P_HIZ_MS)
+			say++;
+	if (say >= KK_MICE_MDNS_MAX_SN)
+		return 0;
+	ts[(*yaz)++ % KK_MICE_MDNS_MAX_SN] = now;
+	return 1;
+}
+
+static int kk_m3c_mdns_hiz_al(bool hcc)
+{
+	unsigned long f;
+	int ok;
+
+	spin_lock_irqsave(&kk_p2p_e1b_kilit, f);
+	ok = hcc ? kk_mdns_hiz_slot_al(kk_mdns_hcc_ts, &kk_mdns_hcc_n, kk_p2p_ms64())
+		 : kk_mdns_hiz_slot_al(kk_mdns_xmit_ts, &kk_mdns_xmit_n, kk_p2p_ms64());
+	spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
+	return ok;
+}
+#endif
+
 static int kk_p2p_hiz_slot_al(u64 *ts, unsigned int *yaz, u64 now)
 {
 	unsigned int i, say = 0;
@@ -342,6 +378,11 @@ void kk_m3c_p2p_pencere_sifirla(void)
 		memset(kk_p2p_wal_ts, 0, sizeof(kk_p2p_wal_ts));
 		memset(kk_p2p_hcc_ts, 0, sizeof(kk_p2p_hcc_ts));
 		kk_p2p_es_yaz = kk_p2p_rx_n = kk_p2p_wal_n = kk_p2p_hcc_n = 0;
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+		memset(kk_mdns_xmit_ts, 0, sizeof(kk_mdns_xmit_ts));
+		memset(kk_mdns_hcc_ts, 0, sizeof(kk_mdns_hcc_ts));
+		kk_mdns_xmit_n = kk_mdns_hcc_n = 0;
+#endif
 		spin_unlock_irqrestore(&kk_p2p_e1b_kilit, f);
 	}
 #endif
@@ -550,6 +591,30 @@ static bool kk_adres_bu(__be32 d, bool yayin)
 	return r;
 }
 
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+static bool kk_wlan_ip_al(unsigned char out[4])
+{
+	struct in_device *in;
+	const struct in_ifaddr *ifa;
+	bool r = false;
+
+	if (!kk_dev)
+		return false;
+	rcu_read_lock();
+	in = __in_dev_get_rcu(kk_dev);
+	if (in)
+		in_dev_for_each_ifa_rcu(ifa, in) {
+			if (ifa->ifa_local) {
+				memcpy(out, &ifa->ifa_local, 4);
+				r = true;
+				break;
+			}
+		}
+	rcu_read_unlock();
+	return r;
+}
+#endif
+
 /* genis kip: NULL = izin. Kaynak = wlan0'in kendi IPv4'u; hedef unicast (coklu nokta / yayin / sifir ag / loopback degil) */
 static const char *kk_genis_unicast(const struct iphdr *ip, int *red)
 {
@@ -573,7 +638,9 @@ static const char *kk_genis_unicast(const struct iphdr *ip, int *red)
  * NULL = izin (*sinif sayaç indeksi), değilse neden.
  */
 /* G60-2: RED turu (*red = KK_M3C_S_RED_*) tek yerden atanir; izin verilince *red = -1. */
-static const char *kk_l3_karar(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, int *sinif, int *red)
+static const char *kk_l3_karar(unsigned int tur, const unsigned char *l3, unsigned int n,
+			       const unsigned char *src, const unsigned char *dst, bool hcc,
+			       int *sinif, int *red)
 {
 	const struct iphdr *ip;
 	unsigned int ihl;
@@ -612,6 +679,41 @@ static const char *kk_l3_karar(unsigned int tur, const unsigned char *l3, unsign
 			if (n < ihl + 8) { *red = KK_M3C_S_RED_KISA; return "UDP kisa"; }
 			if (u->source == htons(68) && u->dest == htons(67))
 				return NULL;
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+			if (kk_m3c_l3_genis && u->source == htons(KK_MICE_MDNS_PORT) &&
+			    u->dest == htons(KK_MICE_MDNS_PORT) && ip->daddr == htonl(0xe00000fb)) {
+				unsigned char wip[4];
+				const char *mr;
+
+				if (!READ_ONCE(kk_m3c_p2p_dinle)) {
+					*red = KK_M3C_S_MDNS_RED;
+					return "mDNS dinleme kapali";
+				}
+				kk_m3c_p2p_pencere_baslat();
+				if (!kk_m3c_p2p_pencere_aktif()) {
+					*red = KK_M3C_S_MDNS_RED;
+					return "mDNS 600 sn pencere doldu";
+				}
+				if (!dst || !kk_wlan_ip_al(wip)) {
+					*red = KK_M3C_S_MDNS_RED;
+					return "mDNS wlan0 IP veya hedef MAC yok";
+				}
+				mr = kk_mice_mdns_ipv4_dogrula(dst, l3, n, wip);
+				if (mr) {
+					*red = KK_M3C_S_MDNS_RED;
+					return mr;
+				}
+				if (!kk_m3c_mdns_hiz_al(hcc)) {
+					*red = KK_M3C_S_MDNS_RED;
+					return "mDNS hiz siniri (>4/sn)";
+				}
+				*sinif = KK_M3C_S_MDNS_TX;
+				return NULL;
+			}
+#else
+			(void)dst;
+			(void)hcc;
+#endif
 #ifdef CONFIG_KK_HI1102_M3C_L3_GENIS
 			if (kk_m3c_l3_genis) {
 				const char *g = kk_genis_unicast(ip, red);
@@ -657,12 +759,18 @@ static const char *kk_l3_karar(unsigned int tur, const unsigned char *l3, unsign
 	return "ethertype (EAPOL/ARP/IPv4 disi)";
 }
 
-/* HCC kapisi (kk_m3b_tx_liste.h) icin eski imza */
-const char *kk_m3c_l3_izinli(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, int *sinif)
+/* HCC kapisi (kk_m3b_tx_liste.h) icin arayuzler */
+const char *kk_m3c_l3_izinli_dst(unsigned int tur, const unsigned char *l3, unsigned int n,
+				 const unsigned char *src, const unsigned char *dst, int *sinif)
 {
 	int red;
 
-	return kk_l3_karar(tur, l3, n, src, sinif, &red);
+	return kk_l3_karar(tur, l3, n, src, dst, true, sinif, &red);
+}
+
+const char *kk_m3c_l3_izinli(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, int *sinif)
+{
+	return kk_m3c_l3_izinli_dst(tur, l3, n, src, NULL, sinif);
 }
 
 /* ndo_start_xmit önü: 0 = ilet; 1 = düştü (skb serbest) */
@@ -682,7 +790,8 @@ int kk_m3c_veri_suz(struct sk_buff *skb, struct net_device *dev)
 		red = KK_M3C_S_RED_KISA;
 	} else {
 		e = (const struct ethhdr *)skb->data;
-		neden = kk_l3_karar(ntohs(e->h_proto), skb->data + ETH_HLEN, skb->len - ETH_HLEN, e->h_source, &s, &red);
+		neden = kk_l3_karar(ntohs(e->h_proto), skb->data + ETH_HLEN, skb->len - ETH_HLEN,
+				    e->h_source, e->h_dest, false, &s, &red);
 	}
 	if (!neden) {
 		atomic_inc(&kk_m3c_sayac[KK_M3C_S_VERI_IZIN]);

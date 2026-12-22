@@ -955,6 +955,19 @@ config KK_HI1102_M3C_P2P_E1B
 	  with WSC/MS-MICE, P2P and WFD sink IEs). Public Action P2P TX remains
 	  disabled and compiled out.
 
+config KK_HI1102_M3C_MICE_MDNS
+	bool "Kara Kutu: Hi1102 M3c E2 self-name mDNS L3 exception (listen window only)"
+	depends on KK_HI1102_M3C_P2P_E1B && KK_HI1102_M3C_L3_GENIS
+	default n
+	help
+	  Kara Kutu (G136, MS-MICE E2): adds a narrow IPv4 multicast exception
+	  for UDP 5353->5353 to 224.0.0.251 (RFC 1112 mDNS multicast MAC, TTL 255,
+	  <= 512 B, <= 4 pkt/s) active only while hi1102_plat.kk_m3c_p2p_dinle=1
+	  within the 600 s Wireless Display window. Both ndo_start_xmit and the
+	  HCC HOST_DRX gate validate the DNS response payload to allow only our
+	  own A/PTR/SRV(7250)/TXT records for kara-kutu.local and
+	  Kara Kutu._display._tcp.local matching wlan0's own IPv4 address.
+
 config KK_HI6523_O1
 	bool "Kara Kutu: hi6523 reader also reads STATUS0 (0x06) and 0x8E"
 	depends on KK_HI6523_OKU

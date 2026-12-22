@@ -47,6 +47,10 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
 #ifdef CONFIG_KK_HI1102_M3C_P2P_E1B
        /* G135 MS-MICE E1b: cfg 314 tip 2 APP_IE, P2P ProbeReq RX, WCTX 8 ProbeRsp TX ve RED sayaclari */
        KK_M3C_S_P2P_APP_IE, KK_M3C_S_P2P_PRBREQ_RX, KK_M3C_S_P2P_PRBRSP_TX, KK_M3C_S_P2P_PRBRSP_RED,
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+       /* G136 MS-MICE E2: yalniz dinle=1 penceresinde kendi adimiz icin mDNS TX ve RED sayaclari */
+       KK_M3C_S_MDNS_TX, KK_M3C_S_MDNS_RED,
+#endif
 #endif
 #endif
        KK_M3C_S_SAYI };
@@ -99,6 +103,7 @@ int kk_m3c_ayrilma_bildirimi(void);	/* surucu ayrilma bildirdi: 1 = yerel (bizim
 int kk_m3c_bayat_veri(const unsigned char *a1, const unsigned char *a2);
 extern const char kk_m3c_dusur_neden[];	/* kk_m3c_tx_izinli bu isaretciyi donerse: DUSUR (RED/DUR degil) */
 const char *kk_m3c_l3_izinli(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, int *sinif);
+const char *kk_m3c_l3_izinli_dst(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, const unsigned char *dst, int *sinif);
 int kk_m3c_veri_suz(struct sk_buff *skb, struct net_device *dev);
 const char *kk_m3c_mac_kaynak(void);
 struct cfg80211_bss;

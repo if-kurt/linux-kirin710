@@ -475,7 +475,11 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			if (n) return n;
 			if (gl < 8 || g[0] != 0xaa || g[1] != 0xaa || g[2] != 0x03 || g[3] || g[4] || g[5])
 				return "HOST_DRX LLC/SNAP degil (A-MSDU / ham)";
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+			n = kk_m3c_l3_izinli_dst((g[6] << 8) | g[7], g + 8, gl - 8, NULL, d + KK_M3C_A3, &s);
+#else
 			n = kk_m3c_l3_izinli((g[6] << 8) | g[7], g + 8, gl - 8, NULL, &s);
+#endif
 			if (n) return n;
 			switch (s) {
 			case KK_M3C_S_EAPOL: *sinif = "HOST_DRX EAPOL"; break;
@@ -484,6 +488,9 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			case KK_M3C_S_ICMP: *sinif = "HOST_DRX ICMP"; break;
 			case KK_M3C_S_TCP: *sinif = "HOST_DRX TCP"; break;
 			case KK_M3C_S_UDP: *sinif = "HOST_DRX UDP"; break;
+#ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
+			case KK_M3C_S_MDNS_TX: *sinif = "HOST_DRX mDNS"; break;
+#endif
 			}
 			return NULL;
 		}

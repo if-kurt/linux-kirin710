@@ -303,7 +303,7 @@ static int kk_m3c_auth_n, kk_m3c_asoc_n, kk_m3c_deauth_n;
 #define KK_VY_N		6
 #define KK_VY_BOY	620
 static struct { u8 da[6], sa[6]; u16 n; u8 b[KK_VY_BOY]; } kk_vy[KK_VY_N];
-static int kk_vy_i, kk_m3c_kullanici = 1, kk_m3c_dhcp_n, kk_m3c_arp_n, kk_m3c_icmp_n, kk_m3c_eapol_n, kk_m3c_veri_n;
+static int kk_vy_i, kk_m3c_kullanici = 1, kk_m3c_dhcp_n, kk_m3c_arp_n, kk_m3c_icmp_n, kk_m3c_eapol_n, kk_m3c_veri_n, kk_m3c_mdns_n;
 static const u8 kk_gw_mac[6] = { 0x02, 0x4b, 0x4b, 0x5a, 0x00, 0xfe };
 static const u8 kk_gw_ip[4] = { 192, 168, 1, 1 }, kk_sta_ip[4] = { 192, 168, 1, 77 };
 static const u8 kk_w_rsn[22] = { 0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
@@ -1055,6 +1055,12 @@ static void kk_m3c_h2d_veri(const u8 *b, unsigned int n)
 		y[20] = 0; y[22] = y[23] = 0;
 		put_unaligned_be16(kk_ip_sag(y + 20, tl - 20), y + 22);
 		SK("M3c: D2H ICMP echo yaniti kuyrukta");
+	} else if (et == 0x0800 && ln >= 40 && l3[9] == 17 &&
+		   get_unaligned_be16(l3 + 20) == 5353 && get_unaligned_be16(l3 + 22) == 5353 &&
+		   l3[16] == 224 && l3[17] == 0 && l3[18] == 0 && l3[19] == 251) {
+		kk_m3c_mdns_n++;
+		SK("M3c: H2D mDNS #%d (%u B, ttl %u, an %u)", kk_m3c_mdns_n,
+		   min_t(unsigned int, get_unaligned_be16(l3 + 2), ln), l3[8], get_unaligned_be16(l3 + 34));
 	} else if (et == 0x0800 && ln >= 28 && l3[9] == 17) {
 		kk_m3c_udp(vap, sa, l3, ln);
 	} else if (et == 0x0800 && ln >= 40 && l3[9] == 6) {

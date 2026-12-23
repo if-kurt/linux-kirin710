@@ -360,6 +360,14 @@
 			clock-frequency = <32764>;	/* clk_summary: pclk_wd0 32764 Hz (32K mux) */
 			clock-output-names = "pclk_wd0";
 		};
+
+		/* G150: 4.9 DT osc32khz (0x7ffc = 32 764 Hz, sabit; SCTRL mux'a yazilmaz) */
+		osc32khz: clk-osc32k {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <32764>;
+			clock-output-names = "osc32khz";
+		};
 	};
 
 	/* G28: eMMC beslemeleri bootloader'dan açık geliyor (4.9 ios: vdd 3.0-3.1 V, sinyal 1.80 V).
@@ -422,6 +430,20 @@
 			 * reboot sırasında durdurulmaz. Panikte ekran >= 45 sn kalır. */
 			timeout-sec = <60>;
 			karakutu,irq-is-reset;
+		};
+
+		/* G150: AO SP804 donanım broadcast zamanlayıcısı (4.9 DT timer@fff14000, SPI 48/49, 32 764 Hz).
+		 * karakutu,asama0-denetle: yazmadan önce SCTRL saat/reset/mux + SP804 CTRL/PrimeCell salt okuma
+		 * doğrulaması; başkası kullanıyorsa (enable=1) veya saat/mux uygun değilse 0 yazmayla durur. */
+		timer@fff14000 {
+			compatible = "arm,sp804", "arm,primecell";
+			reg = <0x0 0xfff14000 0x0 0x1000>;
+			interrupts = <GIC_SPI 48 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&osc32khz>, <&osc32khz>, <&apb_pclk>;
+			clock-names = "osc32khz", "osc32khz", "apb_pclk";
+			karakutu,sctrl = <&sctrl>;
+			karakutu,asama0-denetle;
 		};
 
 		/* G28: eMMC — stok "sdhci@FF3E1000" (mshc,sdhci; 4.9 sdhci-mshc Libra, DWC MSHC). SDHCI çekirdeği

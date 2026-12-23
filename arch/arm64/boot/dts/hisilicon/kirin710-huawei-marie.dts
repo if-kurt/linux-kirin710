@@ -655,12 +655,12 @@
 	/* G36 (Tur 3): SoC sıcaklık kontrolü. step_wise: 55 °C'de kısma başlar (yükselirken her saniye 1 adım),
 	 * 60 °C'de little <= 1152 / big <= 1460 MHz'e iner, 63 °C'de iki küme de en düşük frekansa (480 / 807 MHz)
 	 * çekilir; hedef 65 °C'nin altı. Sıcaklık sigortası (70 °C, kk-sensor-okuma) bunun üstünde ayrı çalışır.
-	 * G37 (Tur 4): yoklama 200 ms (boşta ve pasif; 4.9 IPA da 200 ms). G36'da 2 sn'lik boş yoklama, yük
-	 * başlangıcında ~10 °C/sn'lik yükselişi kaçırdı (1,4 sn'de 71,2 °C). Sensör önbelleği 100 ms. */
+	 * G37 (Tur 4): pasif yoklama 200 ms (4.9 IPA ile aynı). G149: boşta (< 55 °C) yoklama 1000 ms; 55 °C üstünde
+	 * pasif 200 ms ve 70 °C / 45 °C sigortası aynen kalır. Sensör önbelleği 100 ms. */
 	thermal-zones {
 		soc-max-thermal {
 			polling-delay-passive = <200>;
-			polling-delay = <200>;
+			polling-delay = <1000>;
 			thermal-sensors = <&kksensor 4>;
 			trips {
 				soc_kisma: kisma { temperature = <55000>; hysteresis = <2000>; type = "passive"; };

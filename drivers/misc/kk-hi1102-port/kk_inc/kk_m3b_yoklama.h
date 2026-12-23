@@ -15,6 +15,9 @@
 #define KK_YK_NORMAL_MS		10	/* KK_M3B_YOKLAMA_MS */
 #define KK_YK_BOS_MS		100	/* KK_M3B_BOS_MS */
 #define KK_YK_BOS_ESIK_MS	1000	/* bu kadar veri yoksa bos uyku */
+#define KK_YK_KES_YEDEK_MS	1000	/* G149: kesme (kip 2) etkinken yedek yoklama zaman asimi (>= 1000 ms) */
+#define KK_YK_KES_YEDEK_ALT	100
+#define KK_YK_KES_YEDEK_UST	5000
 
 enum { KK_YK_DEVAM, KK_YK_UYU_KISA, KK_YK_UYU_NORMAL, KK_YK_UYU_BOS };
 

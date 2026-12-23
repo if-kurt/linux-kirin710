@@ -678,12 +678,29 @@ static int kk_kes_yaz(const char *v, const struct kernel_param *kp)
 static const struct kernel_param_ops kk_kes_ops = { .set = kk_kes_yaz, .get = param_get_int };
 core_param_cb(kk_m3b_kesme, &kk_kes_ops, &kk_m3b_kesme, 0644);
 
+/* G149: kesme (kip 2) etkinken yedek yoklama zaman asimi (ms, 100..5000, varsayilan 1000).
+ * Kesme kapaliysa (kip 1/firtina) eski 10/100 ms uyku degismez. */
+static int kk_m3b_kesme_yedek_ms = KK_YK_KES_YEDEK_MS;
+static int kk_kes_yedek_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < KK_YK_KES_YEDEK_ALT || n > KK_YK_KES_YEDEK_UST)
+		return -EINVAL;
+	WRITE_ONCE(*(int *)kp->arg, n);
+	wake_up(&kk_kes_wq);
+	pr_info("kk: m3b: kesme yedek yoklama %d ms\n", n);
+	return 0;
+}
+static const struct kernel_param_ops kk_kes_yedek_ops = { .set = kk_kes_yedek_yaz, .get = param_get_int };
+core_param_cb(kk_m3b_kesme_yedek_ms, &kk_kes_yedek_ops, &kk_m3b_kesme_yedek_ms, 0644);
+
 static ssize_t kesme_show(struct kobject *k, struct kobj_attribute *a, char *b)
 {
-	return sysfs_emit(b, "kesme=%d irq=%d firtina=%d yoklama_kip=%d say=%d uyanma_kesme=%d uyanma_zaman_asimi=%d kesme_veri=%d kesme_bos=%d\n",
+	return sysfs_emit(b, "kesme=%d irq=%d firtina=%d yoklama_kip=%d say=%d uyanma_kesme=%d uyanma_zaman_asimi=%d kesme_veri=%d kesme_bos=%d yedek_ms=%d\n",
 			  READ_ONCE(kk_m3b_kesme), READ_ONCE(kk_kes_irq), READ_ONCE(kk_kes_firtina), READ_ONCE(kk_m3b_yoklama_kip),
 			  atomic_read(&kk_kes_say), atomic_read(&kk_kes_uyanma), atomic_read(&kk_kes_zaman_asimi),
-			  atomic_read(&kk_kes_veri), atomic_read(&kk_kes_bos));
+			  atomic_read(&kk_kes_veri), atomic_read(&kk_kes_bos), READ_ONCE(kk_m3b_kesme_yedek_ms));
 }
 static struct kobj_attribute kk_kesme_attr = __ATTR_RO(kesme);
 /*
@@ -835,9 +852,10 @@ static int kk_yokla(void *v)
 		if (bekle)
 			atomic_inc(&kk_txb_uyku[karar - KK_YK_UYU_KISA]);	/* G80: TX beklerken secilen uyku */
 		if (kk_yk_bekleme(READ_ONCE(kk_m3b_yoklama_kip), kk_kes_hazir(), karar) == KK_YK_BEKLE_KESME) {
-			/* G81 kip 2: wake pini kesmesini bekle; yedek yoklama 100 ms */
+			/* G81 kip 2 + G149: wake pini kesmesini bekle; yedek yoklama kk_m3b_kesme_yedek_ms (varsayilan 1000 ms) */
+			unsigned int yedek_ms = READ_ONCE(kk_m3b_kesme_yedek_ms);
 			long kalan = wait_event_idle_timeout(kk_kes_wq, atomic_xchg(&kk_kes_bekleyen, 0) || kthread_should_stop() ||
-							!kk_kes_hazir(), msecs_to_jiffies(KK_YK_BOS_MS));
+							!kk_kes_hazir(), msecs_to_jiffies(yedek_ms));
 			if (kalan > 0 && kk_kes_hazir()) {
 				atomic_inc(&kk_kes_uyanma);
 				kes_uyandi = 1;

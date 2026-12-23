@@ -248,6 +248,95 @@ static void __init sp804_clkevt_init(struct sp804_timer *timer, void __iomem *ba
 	}
 }
 
+/*
+ * Kara Kutu G150 Asama 0: yazmadan once salt okuma denetimi (yalniz karakutu,asama0-denetle
+ * tasiyan DT dugumunde). SCTRL/PMIC/LPM3'e HIC YAZMAZ; saat kapisi kapali, reset etkin,
+ * mux 32 764 Hz disi, PrimeCell ID gecersiz veya TIMER1/2 CTRL etkin biti (bit 7) 1 ise
+ * (baska kullanici etkin) SIFIR yazmayla durur.
+ */
+#define KK_SC_PERCLKEN0		0x168
+#define KK_SC_PERSTAT0		0x16c
+#define KK_SC_PERRSTSTAT0	0x208
+#define KK_SC_TIMERCTRL0	0x3c0
+#define KK_SC_TIMER0_CLK_MASK	0x18	/* b3 st_pclk_timer0 + b4 st_clk_timer0 */
+#define KK_SC_TIMER0_RST_BIT	BIT(3)	/* b3 ip_prst_timer0 */
+#define KK_SC_TIMER0_MUX_MASK	0x3c	/* b2..5 timer0_A/B_en_ov/sel: 0 = clkin_ref (32764 Hz) */
+
+static int __init kk_sp804_asama0_denetle(struct device_node *np, void __iomem *base,
+					  struct sp804_timer *timer)
+{
+	struct device_node *sc_np;
+	void __iomem *sc;
+	u32 clken0, stat0, rst0, mux0;
+	u32 pid = 0, cid = 0;
+	u32 t1_ctrl, t1_load, t1_val, t2_ctrl, t2_load, t2_val;
+	int i;
+
+	if (!of_property_read_bool(np, "karakutu,asama0-denetle"))
+		return 0;
+
+	sc_np = of_parse_phandle(np, "karakutu,sctrl", 0);
+	if (!sc_np) {
+		pr_err("kk: sp804: asama0 DUR: karakutu,sctrl phandle yok (YAZMA YAPILMADI)\n");
+		return -ENODEV;
+	}
+	sc = of_iomap(sc_np, 0);
+	of_node_put(sc_np);
+	if (!sc) {
+		pr_err("kk: sp804: asama0 DUR: sctrl iomap basarisiz (YAZMA YAPILMADI)\n");
+		return -ENOMEM;
+	}
+
+	clken0 = readl(sc + KK_SC_PERCLKEN0);
+	stat0  = readl(sc + KK_SC_PERSTAT0);
+	rst0   = readl(sc + KK_SC_PERRSTSTAT0);
+	mux0   = readl(sc + KK_SC_TIMERCTRL0);
+	iounmap(sc);
+
+	if ((stat0 & KK_SC_TIMER0_CLK_MASK) != KK_SC_TIMER0_CLK_MASK) {
+		pr_err("kk: sp804: asama0 DUR: saat kapisi kapali (perclken0=0x%08x perstat0=0x%08x rst0=0x%08x mux0=0x%08x); YAZMA YAPILMADI\n",
+		       clken0, stat0, rst0, mux0);
+		return -ENODEV;
+	}
+	if (rst0 & KK_SC_TIMER0_RST_BIT) {
+		pr_err("kk: sp804: asama0 DUR: timer0 reset altinda (rst0=0x%08x); YAZMA YAPILMADI\n", rst0);
+		return -ENODEV;
+	}
+	if (mux0 & KK_SC_TIMER0_MUX_MASK) {
+		pr_err("kk: sp804: asama0 DUR: timer0 mux 32kHz degil (mux0=0x%08x); YAZMA YAPILMADI\n", mux0);
+		return -EINVAL;
+	}
+
+	for (i = 0; i < 4; i++) {
+		pid |= (readl(base + 0xfe0 + i * 4) & 0xff) << (i * 8);
+		cid |= (readl(base + 0xff0 + i * 4) & 0xff) << (i * 8);
+	}
+	t1_load = readl(base + timer->timer_base[0] + timer->load);
+	t1_val  = readl(base + timer->timer_base[0] + timer->value);
+	t1_ctrl = readl(base + timer->timer_base[0] + timer->ctrl);
+	t2_load = readl(base + timer->timer_base[1] + timer->load);
+	t2_val  = readl(base + timer->timer_base[1] + timer->value);
+	t2_ctrl = readl(base + timer->timer_base[1] + timer->ctrl);
+
+	pr_info("kk: sp804: asama0 perclken0=0x%08x perstat0=0x%08x rst0=0x%08x mux0=0x%08x pid=0x%08x cid=0x%08x t1(ctrl=0x%08x load=0x%08x val=0x%08x) t2(ctrl=0x%08x load=0x%08x val=0x%08x)\n",
+		clken0, stat0, rst0, mux0, pid, cid,
+		t1_ctrl, t1_load, t1_val, t2_ctrl, t2_load, t2_val);
+
+	if (cid != 0xb105f00d) {
+		pr_err("kk: sp804: asama0 DUR: PrimeCell ID gecersiz (cid=0x%08x pid=0x%08x); YAZMA YAPILMADI\n",
+		       cid, pid);
+		return -ENODEV;
+	}
+	if ((t1_ctrl & TIMER_CTRL_ENABLE) || (t2_ctrl & TIMER_CTRL_ENABLE)) {
+		pr_err("kk: sp804: asama0 DUR: baska kullanici etkin (t1_ctrl=0x%08x t2_ctrl=0x%08x); YAZMA YAPILMADI\n",
+		       t1_ctrl, t2_ctrl);
+		return -EBUSY;
+	}
+
+	pr_info("kk: sp804: asama0 GECTI (bosta, saat kapisi acik, 32764 Hz, PrimeCell OK)\n");
+	return 0;
+}
+
 static int __init sp804_of_init(struct device_node *np, struct sp804_timer *timer)
 {
 	static bool initialized = false;
@@ -267,6 +356,10 @@ static int __init sp804_of_init(struct device_node *np, struct sp804_timer *time
 	base = of_iomap(np, 0);
 	if (!base)
 		return -ENXIO;
+
+	ret = kk_sp804_asama0_denetle(np, base, timer);
+	if (ret)
+		goto err;
 
 	timer1_base = base + timer->timer_base[0];
 	timer2_base = base + timer->timer_base[1];

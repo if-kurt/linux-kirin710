@@ -97,6 +97,7 @@ struct k7d {
 	struct regmap *pmic;
 	struct backlight_device *bl;
 	int bl_dogrusal;
+	u32 lm04_son, lm05_son;		/* G149: LM36274 0x04/0x05 durum onbellegi (0xdeadbeef = yok) */
 	struct dw_mipi_dsi *dsi;
 	struct dw_mipi_dsi_plat_data pd;
 	bool dsi_bagli;
@@ -206,6 +207,14 @@ static noinline int k7d_yaz(void *ctx, int h, u32 of, u32 val)
 		default:
 			writel(val, k->hw[h] + of);
 		}
+	}
+	if (h == K7C_LM && (of == 0x04 || of == 0x05)) {
+		u32 onb = (r == 0) ? (val & 0xff) : 0xdeadbeef;
+
+		if (of == 0x04)
+			WRITE_ONCE(k->lm04_son, onb);
+		else
+			WRITE_ONCE(k->lm05_son, onb);
 	}
 	mutex_unlock(&k->yaz_kilit);
 	return r == -EOPNOTSUPP ? 0 : r;
@@ -989,6 +998,23 @@ static ssize_t kare_read(struct file *f, struct kobject *ko, struct bin_attribut
 }
 static BIN_ATTR(kare, 0400, kare_read, NULL, 0);
 
+/* G149: LM36274 0x04/0x05 onbellegi — durum okumasi her seferinde i2c3'e cikmasin; yazma k7d_yaz'da gunceller */
+static u32 k7d_lm_onb_oku(struct k7d *k, u32 of)
+{
+	u32 v = (of == 0x04) ? READ_ONCE(k->lm04_son) : READ_ONCE(k->lm05_son);
+
+	if (v != 0xdeadbeef)
+		return v;
+	v = k7d_oku(k, K7C_LM, of);
+	if (v != 0xdeadbeef) {
+		if (of == 0x04)
+			WRITE_ONCE(k->lm04_son, v);
+		else
+			WRITE_ONCE(k->lm05_son, v);
+	}
+	return v;
+}
+
 /* durum: yalnız okuma. DSI INT_ST0/1 okununca silinir: "son okumadan beri" (4.9 da hata logunda okur). */
 static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *buf)
 {
@@ -1001,7 +1027,7 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 			  k7d_oku(k, K7C_DSS, K7C_LDI_CTRL), k7d_oku(k, K7C_DSS, K7_LDI0_INTS),
 			  !!(k7d_oku(k, K7C_DSS, K7_LDI0_INTS) & K7_BIT_UNFLOW), k7d_oku(k, K7C_DSS, K7_CTL0_STATUS),
 			  k7d_oku(k, K7C_DSS, K7_D2_ADDR0), k7d_oku(k, K7C_DSS, K7C_DSI + 0xbc),
-			  k7d_oku(k, K7C_DSS, K7C_DSI + 0xc0), k7d_oku(k, K7C_LM, 0x04), k7d_oku(k, K7C_LM, 0x05),
+			  k7d_oku(k, K7C_DSS, K7C_DSI + 0xc0), k7d_lm_onb_oku(k, 0x04), k7d_lm_onb_oku(k, 0x05),
 			  k->n_iz, k->n_red, k->n_olay, k->n_erteleme, k->n_zorla);
 }
 static DEVICE_ATTR_RO(durum);
@@ -1143,6 +1169,8 @@ static int k7d_probe(struct platform_device *pdev)
 	hrtimer_init(&k->vbl_zaman, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	k->vbl_zaman.function = k7d_vbl_zaman;
 	k->uyanma = K7C_BL_UYANMA;
+	k->lm04_son = 0xdeadbeef;
+	k->lm05_son = 0xdeadbeef;
 	platform_set_drvdata(pdev, k);
 	r = k7d_kaynak(pdev, k);
 	if (r)
@@ -1166,6 +1194,8 @@ static int k7d_probe(struct platform_device *pdev)
 	/* arka ışık kipi: LM36274 0x02 bit3 (1 doğrusal; önyükleyici 0x68). Yalnız okuma; 0x02 YAZILMAZ (E2-4). */
 	r = k7d_oku(k, K7C_LM, 0x02);
 	k->bl_dogrusal = (r == (int)0xdeadbeef) ? 1 : !!(r & 0x08);
+	k->lm04_son = k7d_oku(k, K7C_LM, 0x04);
+	k->lm05_son = k7d_oku(k, K7C_LM, 0x05);
 	bp.brightness = 881;	/* G88: önyükleyici kodu 1252'ye denk seviye (bl_lvl_map(881) = 1252) */
 	k->bl = devm_backlight_device_register(dev, "kirin710-bl", dev, k, &k7d_bl_ops, &bp);
 	if (IS_ERR(k->bl))

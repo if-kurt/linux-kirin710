@@ -84,6 +84,8 @@ static void kk_bt_oku_al(struct kk_bt *k, struct kk_bt_oku *o)
 	o->clken2 = kk_bt_rd(k, KK_BT_B_CRG, KK_BT_PERCLKEN2);
 	o->stat2  = kk_bt_rd(k, KK_BT_B_CRG, KK_BT_PERSTAT2);
 	o->rst2   = kk_bt_rd(k, KK_BT_B_CRG, KK_BT_PERRSTSTAT2);
+	o->clkmux = kk_bt_rd(k, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH);
+	o->clkdiv = kk_bt_rd(k, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH);
 	o->clkgt  = kk_bt_rd(k, KK_BT_B_CRG, KK_BT_CLKGT_UARTH);
 	for (i = 0; i < 4; i++) {
 		o->pmx[i] = kk_bt_rd(k, KK_BT_B_PMX, (u32)(i * 4));
@@ -94,9 +96,11 @@ static void kk_bt_oku_al(struct kk_bt *k, struct kk_bt_oku *o)
 static void kk_bt_durum_log(struct kk_bt *k, const struct kk_bt_oku *o, const char *an)
 {
 	dev_info(k->dev,
-		 "kk: bt kapi [%s]: PERCLKEN2=0x%08x PERSTAT2=0x%08x b14=%u PERRSTSTAT2=0x%08x b14=%u CLKGT(+0xf4)=0x%08x b11=%u iomg=%x/%x/%x/%x iocg=%02x/%02x/%02x/%02x yazma=%u\n",
+		 "kk: bt kapi [%s]: PERCLKEN2=0x%08x PERSTAT2=0x%08x b14=%u PERRSTSTAT2=0x%08x b14=%u CLKMUX(+0xac)=0x%08x b4=%u CLKDIV(+0xb0)=0x%08x div=%u CLKGT(+0xf4)=0x%08x b11=%u iomg=%x/%x/%x/%x iocg=%02x/%02x/%02x/%02x yazma=%u\n",
 		 an, o->clken2, o->stat2, !!(o->stat2 & KK_BT_UART4_BIT),
 		 o->rst2, !!(o->rst2 & KK_BT_UART4_BIT),
+		 o->clkmux, !!(o->clkmux & KK_BT_CLKMUX_BIT),
+		 o->clkdiv, (o->clkdiv & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT,
 		 o->clkgt, !!(o->clkgt & KK_BT_CLKGT_BIT),
 		 o->pmx[0], o->pmx[1], o->pmx[2], o->pmx[3],
 		 o->cfg[0], o->cfg[1], o->cfg[2], o->cfg[3], k->yazma);
@@ -166,11 +170,13 @@ static ssize_t kapi_show(struct device *dev, struct device_attribute *a, char *b
 	mutex_lock(&k->kilit);
 	kk_bt_oku_al(k, &o);
 	n = sysfs_emit(buf,
-		       "durum=%s yazma=%u biz_actik=0x%x perclken2=0x%08x perstat2=0x%08x b14_saat=%u perrststat2=0x%08x b14_rst=%u clkgt=0x%08x b11_gt=%u iomg=%x/%x/%x/%x iocg=%02x/%02x/%02x/%02x pid=%s0x%08x cid=0x%08x\n",
+		       "durum=%s yazma=%u biz_actik=0x%x perclken2=0x%08x perstat2=0x%08x b14_saat=%u perrststat2=0x%08x b14_rst=%u clkmux=0x%08x b4_mux=%u clkdiv=0x%08x div=%u clkgt=0x%08x b11_gt=%u iomg=%x/%x/%x/%x iocg=%02x/%02x/%02x/%02x pid=%s0x%08x cid=0x%08x\n",
 		       k->durum == KK_BT_ACIK ? "ACIK" : "KAPALI",
 		       k->yazma, k->kay.biz_actik,
 		       o.clken2, o.stat2, !!(o.stat2 & KK_BT_UART4_BIT),
 		       o.rst2, !!(o.rst2 & KK_BT_UART4_BIT),
+		       o.clkmux, !!(o.clkmux & KK_BT_CLKMUX_BIT),
+		       o.clkdiv, (o.clkdiv & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT,
 		       o.clkgt, !!(o.clkgt & KK_BT_CLKGT_BIT),
 		       o.pmx[0], o.pmx[1], o.pmx[2], o.pmx[3],
 		       o.cfg[0], o.cfg[1], o.cfg[2], o.cfg[3],

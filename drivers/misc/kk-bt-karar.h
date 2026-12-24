@@ -47,12 +47,24 @@ typedef uint64_t kk_bt_u64;
 #define KK_BT_PERRSTEN2		0x078u
 #define KK_BT_PERRSTDIS2	0x07cu
 #define KK_BT_PERRSTSTAT2	0x080u
+#define KK_BT_CLKMUX_UARTH	0x0acu
+#define KK_BT_CLKDIV_UARTH	0x0b0u
 #define KK_BT_CLKGT_UARTH	0x0f4u
 
 #define KK_BT_UART4_BIT		0x00004000u	/* BIT(14): clk_uart4 / pclk_uart4 / rst */
 #define KK_BT_CLKGT_BIT		0x00000800u	/* BIT(11): clkgt_uarth */
 #define KK_BT_CLKGT_AC		0x08000800u	/* hiword mask b27 | val b11 = 1 */
 #define KK_BT_CLKGT_KAPA	0x08000000u	/* hiword mask b27 | val b11 = 0 */
+
+#define KK_BT_CLKDIV_MASKE	0x0000f000u	/* [15:12]: clkdiv_uarth (div = val + 1) */
+#define KK_BT_CLKDIV_SHIFT	12u
+#define KK_BT_CLKDIV_HEDEF	2u		/* /3: 327.6 MHz / 3 = 109.2 MHz */
+#define KK_BT_CLKDIV_HIWORD	0xf0000000u	/* hiword mask [31:28] */
+#define KK_BT_CLKDIV_YAZ(d)	(KK_BT_CLKDIV_HIWORD | (((d) & 0xfu) << KK_BT_CLKDIV_SHIFT))
+
+#define KK_BT_CLKMUX_BIT	0x00000010u	/* BIT(4): 0=19.2 MHz, 1=clkdiv_uarth (109.2 MHz) */
+#define KK_BT_CLKMUX_AC		0x00100010u	/* hiword mask b20 | val b4 = 1 */
+#define KK_BT_CLKMUX_KAPA	0x00100000u	/* hiword mask b20 | val b4 = 0 */
 
 #define KK_BT_PMX_GPIO		0u
 #define KK_BT_PMX_UART4		1u
@@ -66,6 +78,8 @@ enum { KK_BT_B_CRG = 0, KK_BT_B_PMX = 1, KK_BT_B_CFG = 2 };
 #define KK_BT_ACTI_W1		(1u << 0)
 #define KK_BT_ACTI_W2		(1u << 1)
 #define KK_BT_ACTI_W3		(1u << 2)
+#define KK_BT_ACTI_W1B		(1u << 12)
+#define KK_BT_ACTI_W1C		(1u << 13)
 #define KK_BT_ACTI_W4_SHIFT	4
 #define KK_BT_ACTI_W5_SHIFT	8
 
@@ -73,6 +87,8 @@ struct kk_bt_oku {
 	kk_bt_u32 clken2;
 	kk_bt_u32 stat2;
 	kk_bt_u32 rst2;
+	kk_bt_u32 clkmux;
+	kk_bt_u32 clkdiv;
 	kk_bt_u32 clkgt;
 	kk_bt_u32 pmx[4];
 	kk_bt_u32 cfg[4];
@@ -80,6 +96,8 @@ struct kk_bt_oku {
 
 struct kk_bt_kayit {
 	kk_bt_u32 biz_actik;
+	kk_bt_u32 ilk_div;
+	int ilk_div_gecerli;
 	kk_bt_u32 ilk_cfg[4];
 	int ilk_cfg_gecerli[4];
 };
@@ -121,8 +139,10 @@ static inline int kk_bt_on_denetim(const struct kk_bt_oku *o)
 }
 
 /*
- * DERLENMIS W1-W5 BEYAZ LISTESI:
- *  - CRG: +0xf4 <- 0x08000800 | 0x08000000; +0x20/+0x24/+0x78/+0x7c <- BIT(14)
+ * DERLENMIS W1b/W1c/W1-W5 BEYAZ LISTESI:
+ *  - CRG: +0xb0 <- 0xf0002000 (hedef /3) VEYA kayitli ilk [15:12] (geri alma);
+ *         +0xac <- 0x00100010 | 0x00100000;
+ *         +0xf4 <- 0x08000800 | 0x08000000; +0x20/+0x24/+0x78/+0x7c <- BIT(14)
  *  - PMX: +0/4/8/12 <- 0 | 1
  *  - CFG: +0/4/8/12 <- hedef (0x10 / 0x11) VEYA kayitli ilk deger (geri alma)
  */
@@ -132,6 +152,16 @@ static inline int kk_bt_yazma_izinli(int blok, kk_bt_u32 off, kk_bt_u32 val,
 	int idx;
 
 	if (blok == KK_BT_B_CRG) {
+		if (off == KK_BT_CLKDIV_UARTH) {
+			if (val == KK_BT_CLKDIV_YAZ(KK_BT_CLKDIV_HEDEF))
+				return 1;
+			if (kay && kay->ilk_div_gecerli &&
+			    val == KK_BT_CLKDIV_YAZ(kay->ilk_div))
+				return 1;
+			return 0;
+		}
+		if (off == KK_BT_CLKMUX_UARTH)
+			return val == KK_BT_CLKMUX_AC || val == KK_BT_CLKMUX_KAPA;
 		if (off == KK_BT_CLKGT_UARTH)
 			return val == KK_BT_CLKGT_AC || val == KK_BT_CLKGT_KAPA;
 		if (off == KK_BT_PEREN2 || off == KK_BT_PERDIS2 ||
@@ -236,6 +266,41 @@ static inline int kk_bt_geri_al(const struct kk_bt_io *io, struct kk_bt_kayit *k
 		}
 		kay->biz_actik &= ~KK_BT_ACTI_W1;
 	}
+	/* W1c ve W1b geri alma: saat kapisi (W1) artik kapali */
+	if (kay->biz_actik & KK_BT_ACTI_W1C) {
+		once = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH);
+		if (once & KK_BT_CLKMUX_BIT) {
+			if (kk_bt_yaz(io, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH,
+				      KK_BT_CLKMUX_KAPA, kay, yazma))
+				hata = -13;
+			else {
+				sonra = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH);
+				kk_bt_log(io, "GERI W1c: CLKMUX_UARTH <- 0x%08x; 0x%08x -> 0x%08x",
+					  KK_BT_CLKMUX_KAPA, once, sonra);
+				if (sonra & KK_BT_CLKMUX_BIT)
+					hata = -13;
+			}
+		}
+		kay->biz_actik &= ~KK_BT_ACTI_W1C;
+	}
+	if (kay->biz_actik & KK_BT_ACTI_W1B) {
+		once = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH);
+		if (kay->ilk_div_gecerli &&
+		    ((once & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT) != kay->ilk_div) {
+			kk_bt_u32 w = KK_BT_CLKDIV_YAZ(kay->ilk_div);
+			if (kk_bt_yaz(io, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH,
+				      w, kay, yazma))
+				hata = -12;
+			else {
+				sonra = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH);
+				kk_bt_log(io, "GERI W1b: CLKDIV_UARTH <- 0x%08x; 0x%08x -> 0x%08x",
+					  w, once, sonra);
+				if (((sonra & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT) != kay->ilk_div)
+					hata = -12;
+			}
+		}
+		kay->biz_actik &= ~KK_BT_ACTI_W1B;
+	}
 	for (i = 3; i >= 0; i--) {
 		kk_bt_u32 bit = 1u << (KK_BT_ACTI_W4_SHIFT + i);
 		kk_bt_u32 off = (kk_bt_u32)(i * 4);
@@ -279,17 +344,66 @@ static inline int kk_bt_geri_al(const struct kk_bt_io *io, struct kk_bt_kayit *k
 	return hata;
 }
 
-/* W1 -> W2 -> W3 -> W4 -> W5 sirayla, "yalniz ...sa" kapilariyla acma + geri okuma */
+/* W1b -> W1c (kapi kapaliyken) -> W1 -> W2 -> W3 -> W4 -> W5 sirayla, geri okumali */
 static inline int kk_bt_hazirla(const struct kk_bt_io *io, const struct kk_bt_oku *o,
 				struct kk_bt_kayit *kay, unsigned int *yazma)
 {
-	kk_bt_u32 once, sonra, clken2, stat2, rst2;
+	kk_bt_u32 once, sonra, clken2, stat2, rst2, gt;
 	int i, r = 0;
 
 	if (kk_bt_on_denetim(o) != 0)
 		return -1;
 
-	/* W1: clkgt_uarth (yalniz b11 == 0 ise) */
+	/* W1b ve W1c yalniz saat kapisi (clkgt_uarth b11) KAPALIYKEN uygulanir (G154-B kosulu) */
+	gt = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKGT_UARTH);
+
+	/* W1b: clkdiv_uarth +0xb0 [15:12] <- 2 (/3 = 109.2 MHz), yalniz farkliysa */
+	once = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH);
+	if (((once & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT) != KK_BT_CLKDIV_HEDEF) {
+		if (gt & KK_BT_CLKGT_BIT) {
+			r = -12;
+			goto geri;
+		}
+		kay->ilk_div = (once & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT;
+		kay->ilk_div_gecerli = 1;
+		if (kk_bt_yaz(io, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH,
+			      KK_BT_CLKDIV_YAZ(KK_BT_CLKDIV_HEDEF), kay, yazma)) {
+			r = -13;
+			goto geri;
+		}
+		kay->biz_actik |= KK_BT_ACTI_W1B;
+		sonra = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKDIV_UARTH);
+		kk_bt_log(io, "W1b YAZMA %u: CRG +0xb0 <- 0x%08x; 0x%08x -> 0x%08x",
+			  *yazma, KK_BT_CLKDIV_YAZ(KK_BT_CLKDIV_HEDEF), once, sonra);
+		if (((sonra & KK_BT_CLKDIV_MASKE) >> KK_BT_CLKDIV_SHIFT) != KK_BT_CLKDIV_HEDEF) {
+			r = -14;
+			goto geri;
+		}
+	}
+
+	/* W1c: clkmux_uarth +0xac b4 <- 1 (clkdiv_uarth 109.2 MHz), yalniz b4 == 0 ise */
+	once = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH);
+	if (!(once & KK_BT_CLKMUX_BIT)) {
+		if (gt & KK_BT_CLKGT_BIT) {
+			r = -15;
+			goto geri;
+		}
+		if (kk_bt_yaz(io, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH,
+			      KK_BT_CLKMUX_AC, kay, yazma)) {
+			r = -16;
+			goto geri;
+		}
+		kay->biz_actik |= KK_BT_ACTI_W1C;
+		sonra = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKMUX_UARTH);
+		kk_bt_log(io, "W1c YAZMA %u: CRG +0xac <- 0x%08x; 0x%08x -> 0x%08x",
+			  *yazma, KK_BT_CLKMUX_AC, once, sonra);
+		if (!(sonra & KK_BT_CLKMUX_BIT)) {
+			r = -17;
+			goto geri;
+		}
+	}
+
+	/* W1: clkgt_uarth (yalniz b11 == 0 ise; W1b+W1c sonrasi) */
 	once = io->rd(io->ctx, KK_BT_B_CRG, KK_BT_CLKGT_UARTH);
 	if (!(once & KK_BT_CLKGT_BIT)) {
 		if (kk_bt_yaz(io, KK_BT_B_CRG, KK_BT_CLKGT_UARTH,

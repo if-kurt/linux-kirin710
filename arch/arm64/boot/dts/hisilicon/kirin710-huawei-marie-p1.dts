@@ -41,7 +41,7 @@
 		uart4clk: clk-uart4 {
 			compatible = "fixed-clock";
 			#clock-cells = <0>;
-			clock-frequency = <109000000>;
+			clock-frequency = <109200000>;
 			clock-output-names = "clk_uart4";
 		};
 	};

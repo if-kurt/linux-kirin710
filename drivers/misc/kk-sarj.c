@@ -45,13 +45,14 @@
 #include <linux/workqueue.h>
 #include "kk-hi6523.h"
 #include "kk-sarj.h"
+#include "kk-otg.h"
 
 enum kk_durum { D_BASLA, D_DINLENME, D_BEKLE, D_SARJ, D_ENGEL, D_SIGORTA };
 static const char * const kk_durum_ad[] = { "BASLA", "DINLENME", "BEKLE", "SARJ", "ENGEL", "SIGORTA" };
 
-enum kk_engel { E_YOK, E_ETKIN_DEGIL, E_SIC_GECERSIZ, E_SICAK, E_PARAM, E_OKUMA, E_YAZMA, E_WDT, E_BESLEME };
+enum kk_engel { E_YOK, E_ETKIN_DEGIL, E_SIC_GECERSIZ, E_SICAK, E_PARAM, E_OKUMA, E_YAZMA, E_WDT, E_BESLEME, E_OTG };
 static const char * const kk_engel_ad[] = { "-", "etkin-degil", "sicaklik-gecersiz", "sicak", "parametre",
-					    "okuma-hatasi", "yazma-hatasi", "wdt-kurulamadi", "besleme-hatasi" };
+					    "okuma-hatasi", "yazma-hatasi", "wdt-kurulamadi", "besleme-hatasi", "otg-aktif" };
 
 /* G123: şarj kipi. Profiller çekirdekte tanımlı; kullanıcı alanı yalnız kipi seçer (sysfs kip). Sunucu profili DT/test
  * değerleridir (bugünkü davranış, birebir); mobil profili aşağıdaki sabit tablo. Kip içinde yalnız daraltma geçerli. */
@@ -123,6 +124,7 @@ struct kk_sarj {
 	bool sic_gecerli, ocv_var;
 	u8 c0, c1, c2, b0, wdt;
 	int vbus;			/* G126: STATUS0 b7 buck_ok (1 VBUS var, 0 yok, -1 okunamadi) */
+	bool otg_aktif;			/* G150: OTG surerken sarj penceresi acilmaz */
 	unsigned int n_s0_hata;
 	bool c0_bilinen;
 	unsigned int ardisik_okuma, ardisik_yazma, n_gecis, n_pencere, n_yazma, n_okuma_hata, n_yazma_hata;
@@ -640,7 +642,9 @@ static void kk_adim(struct kk_sarj *s)
 	dinlenik = abs(s->ibat) <= (int)s->ocv_ibat_ma;
 
 	/* 1. güvenlik engelleri (her durumda önce) */
-	if (!s->etkin)
+	if (READ_ONCE(s->otg_aktif))
+		e = E_OTG;
+	else if (!s->etkin)
 		e = E_ETKIN_DEGIL;
 	else if (!s->sic_gecerli)
 		e = E_SIC_GECERSIZ;
@@ -792,10 +796,37 @@ static void kk_zamanli_kes(struct kk_sarj *s, unsigned int zaman_ms, const char 
 			  jiffies_to_msecs(jiffies - t0));
 }
 
+void kk_sarj_otg_ayarla(bool aktif)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+
+	if (!s)
+		return;
+	WRITE_ONCE(s->otg_aktif, aktif);
+}
+EXPORT_SYMBOL_GPL(kk_sarj_otg_ayarla);
+
+int kk_sarj_otg_bilgi(int *vbus, int *yuzde)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+
+	if (!s)
+		return -ENODEV;
+	mutex_lock(&s->kilit);
+	if (vbus)
+		*vbus = s->vbus;
+	if (yuzde)
+		*yuzde = s->cap_var ? clamp((kk_kalan_pm(s) + 5) / 10, 0, 100) : -1;
+	mutex_unlock(&s->kilit);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(kk_sarj_otg_bilgi);
+
 void kk_sarj_sigorta(unsigned int zaman_ms)
 {
 	struct kk_sarj *s = READ_ONCE(kk_tek);
 
+	kk_otg_sigorta_kes();
 	if (!s || atomic_xchg(&s->sigorta, 1))
 		return;
 	kk_zamanli_kes(s, zaman_ms, "sigorta");
@@ -814,9 +845,11 @@ static int kk_kapanis_kancasi(struct notifier_block *nb, unsigned long olay, voi
 	enum kk_durum d;
 
 	if (atomic_xchg(&s->sigorta, 1)) {
+		kk_otg_sigorta_kes();
 		dev_emerg(s->dev, "kk: sarj: kapanis kancasi (%s): sigorta zaten atmis / politika durmus; atlandi\n", ad);
 		return NOTIFY_DONE;
 	}
+	kk_otg_sigorta_kes();
 	s->kapanista = true;
 	/* kilit alınmaz (bir tik I2C'de takılı olabilir). Bayrak kalktıktan sonra süren bir tik CHG_EN=1 yazamaz ve
 	 * besleyemez; pencere tam bu anda açılıyorsa ilk besleme -EPERM alır ve tik kendisi CHG_EN=0 yazar. */

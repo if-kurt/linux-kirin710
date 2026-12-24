@@ -45,7 +45,8 @@
 #include <linux/spmi.h>
 #include <linux/thermal.h>
 #include <linux/workqueue.h>
-#include "kk-sarj.h"	/* G39: sigorta kancası (yalnız CONFIG_KK_SARJ_POLITIKA; cihazda boş satır içi) */
+#include "kk-sarj.h"
+#include "kk-otg.h"	/* G39: sigorta kancası (yalnız CONFIG_KK_SARJ_POLITIKA; cihazda boş satır içi) */
 
 #define PMIC_CURRENT_0		0x2D2
 #define PMIC_V_OUT_0		0x2D4
@@ -559,6 +560,25 @@ int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in)
 }
 EXPORT_SYMBOL_GPL(kk_sensor_coul_cc);
 
+int kk_sensor_soc_max(int *soc_mc, bool *gecerli)
+{
+	struct kk_sensor *k = READ_ONCE(kk_sensor_tek);
+	bool var = false;
+	int i;
+
+	if (!k)
+		return -ENODEV;
+	mutex_lock(&k->kilit);
+	for (i = 0; i < TSENS_SAYI; i++)
+		if (k->soc_gecerli[i])
+			var = true;
+	*soc_mc = k->soc_max_mc;
+	*gecerli = var && !k->soc_hic && time_before(jiffies, k->soc_zaman + 75 * HZ);
+	mutex_unlock(&k->kilit);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(kk_sensor_soc_max);
+
 /* ---------------- sigorta ---------------- */
 
 static void kk_sigorta_at(struct kk_sensor *k, const char *neden)
@@ -569,6 +589,7 @@ static void kk_sigorta_at(struct kk_sensor *k, const char *neden)
 	pr_emerg("kk: sigorta: %s -> reboot %s (pil %d m°C esik %d, SoC max %d m°C esik %d)\n",
 		 neden, k->sigorta_hedef, k->pil_mc, k->pil_esik_mc, k->soc_max_mc, k->soc_esik_mc);
 	/* G39: şarj politikası varsa önce CHG_EN=0 (en çok 300 ms; takılırsa reboot gecikmez). Cihazda boş. */
+	kk_otg_sigorta_kes();
 	kk_sarj_sigorta(300);
 	kk_deney_sigorta(300);	/* G40: Faz 2 deneyi sürüyorsa CHG_EN=0 (yalnız CONFIG_KK_HI6523_DENEY) */
 	kernel_restart((char *)k->sigorta_hedef);

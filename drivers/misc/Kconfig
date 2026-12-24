@@ -1105,6 +1105,23 @@ config KK_S1_SAHTE
 	  0x11, and acceptance of QEMU RAM addresses in the i2c3 gate. Never
 	  enable in a device image.
 
+config KK_I2C4_KAPI
+	bool "Kara Kutu: i2c4 gate for Type-C fusb302 (read-only at boot)"
+	depends on I2C_DESIGNWARE_PLATFORM && OF
+	help
+	  Reads i2c4 clock, reset, pinmux and pinconf at boot without writing.
+	  Creates i2c4 if already open; otherwise waits for explicit sysfs
+	  trigger using a 4-entry compiled whitelist with read-back.
+
+config KK_OTG
+	bool "Kara Kutu: USB host (OTG) controller for fusb302 + hi6523"
+	depends on I2C && OF && USB_ROLE_SWITCH && KK_SARJ_POLITIKA && KK_HI6523_OKU
+	help
+	  USB host (OTG) state machine for fusb302 (i2c4 0x22) and hi6523
+	  (i2c6 0x6b) with 500 mA boost limit, read-only probe at boot,
+	  strict battery/temperature/VBUS interlocks, and full register
+	  save/restore with read-back verification.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

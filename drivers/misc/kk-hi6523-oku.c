@@ -30,6 +30,10 @@
 #include <linux/workqueue.h>
 #include "kk-hi6523.h"
 #include "kk-sarj.h"
+#include "kk-otg.h"
+#if IS_ENABLED(CONFIG_KK_OTG)
+#include "kk-otg-karar.h"
+#endif
 
 #define KK_ILK_BEKLEME	(60 * HZ)
 #define KK_HATA_SINIR	3
@@ -217,6 +221,29 @@ static int kk_d_cc(void *ctx, u32 *cl_out, u32 *cl_in)
 }
 #endif
 
+#if IS_ENABLED(CONFIG_KK_OTG)
+/* G150 Part C: OTG beyaz listeli hi6523 I2C erisimi (0x0C IRQ0 kesin yasak) */
+static int kk_d_otg_oku(void *ctx, u8 reg, u8 *v)
+{
+	int r;
+
+	if (!kk_otg_hi_oku_izinli(reg))
+		return -EPERM;
+	r = i2c_smbus_read_byte_data(ctx, reg);
+	if (r < 0)
+		return r;
+	*v = (u8)r;
+	return 0;
+}
+
+static noinline int kk_d_otg_yaz(void *ctx, u8 reg, u8 v)
+{
+	if (WARN_ON(!kk_otg_hi_yaz_izinli(reg)))
+		return -EPERM;
+	return i2c_smbus_write_byte_data(ctx, reg, v);
+}
+#endif
+
 static int kk_probe(struct i2c_client *c)
 {
 	struct kk_hi *h;
@@ -258,12 +285,23 @@ static int kk_probe(struct i2c_client *c)
 			dev_warn(&c->dev, "kk: hi6523: Faz 2 deneyi kaydedilemedi\n");
 	}
 #endif
+#if IS_ENABLED(CONFIG_KK_OTG)
+	{
+		struct kk_otg_hi_uc ouc = { .ctx = c, .oku = kk_d_otg_oku, .yaz = kk_d_otg_yaz };
+
+		kk_otg_hi_kaydet(&ouc);
+	}
+#endif
 	return 0;
 }
 
 static void kk_remove(struct i2c_client *c)
 {
 	struct kk_hi *h = i2c_get_clientdata(c);
+
+#if IS_ENABLED(CONFIG_KK_OTG)
+	kk_otg_hi_birak();
+#endif
 
 #if IS_ENABLED(CONFIG_KK_HI6523_DENEY)
 	kk_deney_birak();

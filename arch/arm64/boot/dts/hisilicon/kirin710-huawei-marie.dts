@@ -587,11 +587,13 @@
 			karakutu,pmic-okuma = <&pmic>;
 			karakutu,eye-diagram = <0x07ff66df>;
 
-			usb@ff100000 {
+			usb_dwc3: usb@ff100000 {
 				compatible = "snps,dwc3";
 				reg = <0x0 0xff100000 0x0 0x100000>;
 				interrupts = <GIC_SPI 161 IRQ_TYPE_LEVEL_HIGH>;
-				dr_mode = "peripheral";
+				dr_mode = "otg";
+				usb-role-switch;
+				role-switch-default-mode = "peripheral";
 				maximum-speed = "high-speed";
 				phy_type = "utmi";
 				/* 4.9 çalışan durum: GUSB2PHYCFG 0x00102400 (UTMI 8 bit, SUSPHY=0, ENBLSLPM=0) */

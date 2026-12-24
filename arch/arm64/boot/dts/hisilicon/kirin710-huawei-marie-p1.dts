@@ -17,6 +17,7 @@
 		/* G47: i2c6 bugünkü gibi 0 (0-006b yolu değişmesin); i2c3 sabit 3 (3-0011) */
 		i2c0 = &i2c6;
 		i2c3 = &i2c3;
+		i2c4 = &i2c4;
 	};
 
 	clocks {
@@ -27,6 +28,13 @@
 			#clock-cells = <0>;
 			clock-frequency = <109000000>;
 			clock-output-names = "clk_i2c3";
+		};
+
+		i2c4clk: clk-i2c4 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <109000000>;
+			clock-output-names = "clk_i2c4";
 		};
 	};
 
@@ -61,6 +69,33 @@
 			      <0x0 0xe896c700 0x0 0x8>,		/* iomg gpio005/006 */
 			      <0x0 0xe896cf00 0x0 0x8>;		/* iocg gpio005/006 */
 			karakutu,i2c = <&i2c3>;
+		};
+
+		/* G150 Part C: i2c4 (0xfdf0d000, fusb302 @0x22) — acilista YAZMA YOK. */
+		i2c4: i2c@fdf0d000 {
+			compatible = "snps,designware-i2c";
+			reg = <0x0 0xfdf0d000 0x0 0x1000>;
+			interrupts = <GIC_SPI 82 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&i2c4clk>, <&apb_pclk>;
+			clock-names = "ref", "pclk";
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+
+			otg@22 {
+				compatible = "karakutu,fusb302-otg";
+				reg = <0x22>;
+				karakutu,dwc3 = <&usb_dwc3>;
+			};
+		};
+
+		i2c4-kapi {
+			compatible = "karakutu,kirin710-i2c4-kapi";
+			reg = <0x0 0xfff35000 0x0 0x84>,
+			      <0x0 0xe896c048 0x0 0x8>,
+			      <0x0 0xe896c850 0x0 0x8>;
+			karakutu,i2c = <&i2c4>;
 		};
 	};
 };

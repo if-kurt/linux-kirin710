@@ -18,6 +18,7 @@
 		i2c0 = &i2c6;
 		i2c3 = &i2c3;
 		i2c4 = &i2c4;
+		serial4 = &uart4;
 	};
 
 	clocks {
@@ -35,6 +36,13 @@
 			#clock-cells = <0>;
 			clock-frequency = <109000000>;
 			clock-output-names = "clk_i2c4";
+		};
+
+		uart4clk: clk-uart4 {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <109000000>;
+			clock-output-names = "clk_uart4";
 		};
 	};
 
@@ -96,6 +104,25 @@
 			      <0x0 0xe896c048 0x0 0x8>,
 			      <0x0 0xe896c850 0x0 0x8>;
 			karakutu,i2c = <&i2c4>;
+		};
+
+		/* G153-B: Hi1102 BFGX UART4 (0xfdf01000, SPI 77) — acilista disabled ve 0 yazma.
+		 * kk-bt-kapi yalniz W1-W5 geri okumasi gectikten sonra AMBA aygitini olusturur. */
+		uart4: serial@fdf01000 {
+			compatible = "arm,pl011", "arm,primecell";
+			reg = <0x0 0xfdf01000 0x0 0x1000>;
+			interrupts = <GIC_SPI 77 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&uart4clk>, <&apb_pclk>;
+			clock-names = "uartclk", "apb_pclk";
+			status = "disabled";
+		};
+
+		bt-kapi {
+			compatible = "karakutu,kirin710-bt-kapi";
+			reg = <0x0 0xfff35000 0x0 0xf8>,
+			      <0x0 0xe896c074 0x0 0x10>,
+			      <0x0 0xe896c87c 0x0 0x10>;
+			karakutu,uart = <&uart4>;
 		};
 	};
 };

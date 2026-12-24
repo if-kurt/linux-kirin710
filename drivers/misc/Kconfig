@@ -1122,6 +1122,14 @@ config KK_OTG
 	  strict battery/temperature/VBUS interlocks, and full register
 	  save/restore with read-back verification.
 
+config KK_BT_KAPI
+	bool "Kara Kutu: Hi1102 BFGX UART4 gate (read-only at boot)"
+	depends on OF && ARM_AMBA && SERIAL_AMBA_PL011
+	help
+	  Reads UART4 clock, reset, pinmux and pinconf at boot without writing
+	  or touching 0xfdf01000. Explicit sysfs trigger applies the compiled
+	  W1-W5 whitelist with read-back and creates the PL011 AMBA device.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

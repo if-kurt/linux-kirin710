@@ -517,12 +517,29 @@ static int kk_mmc_kip(struct mmc_host *host, bool dt_sdio)
  * (kip 2) değer ⊆ 0x07 (BSS SDR12..SDR104). Kip 2'de ayrıca CMD11 (kart yokken, arg 0, verisiz) ve CMD19 (arg 0, tek
  * 64 B okuma bloğu; tuning) izinli. Kip 0'da (DT) üçü de RED.
  */
-static const char *kk_mmc_sdio_yazma(struct mmc_host *host, u32 op, u32 arg)
+static const char *kk_mmc_sdio_yazma(struct mmc_host *host, u32 op, u32 arg, struct mmc_data *data)
 {
 	u32 fn = (arg >> 28) & 7, adr = (arg >> 9) & 0x1FFFF, v = arg & 0xFF;
 
-	if (op == 53)
-		return (fn == 1 && adr == 0x00 && !(arg & BIT(26))) ? NULL : "sdio: CMD53 yazma listede degil";
+	if (op == 53) {
+		if (fn == 1 && adr == 0x00 && !(arg & BIT(26)))
+			return NULL;
+#ifdef CONFIG_KK_BT_KAPI
+		/* G153-B (onayli M1/M2): yalniz fn1 0x24 (HISDIO_REG_FUNC1_WRITE_MSG), 4 B,
+		 * deger yalniz BIT(7) (H2D_MSG_RESET_BCPU) veya BIT(12) (H2D_MSG_PM_BCPU_OFF). */
+		if (fn == 1 && adr == 0x24 && (arg & BIT(26)) && !(arg & BIT(27)) &&
+		    (arg & 0x1FFu) == 4u && data && data->blocks == 1 && data->blksz == 4 &&
+		    data->sg && data->sg_len == 1 && data->sg->length >= 4) {
+			const u8 *p = sg_virt(data->sg);
+			u32 msg = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+
+			if (msg == BIT(7) || msg == BIT(12))
+				return NULL;
+			return "sdio: CMD53 0x24 H2D msg listede degil";
+		}
+#endif
+		return "sdio: CMD53 yazma listede degil";
+	}
 	if (arg & BIT(27))
 		return "sdio: CMD52 RAW yazma";
 	if (fn == 0) {
@@ -604,7 +621,7 @@ static const char *kk_mmc_neden_sdio(struct mmc_host *host, struct mmc_request *
 		if (!kart && (arg & (7u << 28)))
 			return "sdio: CMD52 kart yokken fn != 0";
 		if (arg & BIT(31))		/* G48 O9: yazma listesi */
-			return kk_mmc_sdio_yazma(host, 52, arg) ?: (data ? "sdio: beklenmeyen veri" : NULL);
+			return kk_mmc_sdio_yazma(host, 52, arg, data) ?: (data ? "sdio: beklenmeyen veri" : NULL);
 		break;
 	case 53:	/* IO_RW_EXTENDED */
 		if (!kart)
@@ -614,7 +631,7 @@ static const char *kk_mmc_neden_sdio(struct mmc_host *host, struct mmc_request *
 		if (arg & BIT(31)) {
 			if (!(data->flags & MMC_DATA_WRITE) || (data->flags & MMC_DATA_READ))
 				return "sdio: CMD53 yon (yazma)";
-			return kk_mmc_sdio_yazma(host, 53, arg);	/* G48 O9 */
+			return kk_mmc_sdio_yazma(host, 53, arg, data);	/* G48 O9 + G153-B M1/M2 */
 		} else {
 			if (!(data->flags & MMC_DATA_READ) || (data->flags & MMC_DATA_WRITE))
 				return "sdio: CMD53 yon (okuma)";

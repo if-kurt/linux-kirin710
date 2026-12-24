@@ -1094,6 +1094,129 @@ static ssize_t frw_timer_show(struct kobject *k, struct kobj_attribute *a, char 
 	return kk_frw_timer_durum_yaz(b, PAGE_SIZE);
 }
 static struct kobj_attribute kk_frw_timer_attr = __ATTR_RO(frw_timer);
+
+#ifdef CONFIG_KK_BT_KAPI
+/*
+ * G153-B (onayli BT-ONAY-TABLOSU M1-M2): YALNIZ H2D_MSG_RESET_BCPU (7) ve
+ * H2D_MSG_PM_BCPU_OFF (12) icin kontrollu SDIO H2D kapisi.
+ * Port'un oal_sdio_send_msg() yolu (kk_m3b_msg_red) baska her cagri icin kapali kalir.
+ * Hata veya zaman asiminda kk_m3b_dur() CAGRILMAZ (Wi-Fi etkilenmez).
+ */
+extern int kk_bt_kapi_hazir(void);
+static DEFINE_MUTEX(kk_bcpu_kilit);
+static int kk_bcpu_acik;
+static int kk_bcpu_son_rc;
+static atomic_t kk_bcpu_ac_n = ATOMIC_INIT(0), kk_bcpu_ac_ack = ATOMIC_INIT(0), kk_bcpu_ac_hata = ATOMIC_INIT(0);
+static atomic_t kk_bcpu_kapa_n = ATOMIC_INIT(0), kk_bcpu_kapa_ack = ATOMIC_INIT(0), kk_bcpu_kapa_hata = ATOMIC_INIT(0);
+
+static int kk_m3b_bcpu_komut(int ac)
+{
+	struct oal_sdio *hi_sdio;
+	struct wlan_pm_s *pm;
+	unsigned int msg = ac ? H2D_MSG_RESET_BCPU : H2D_MSG_PM_BCPU_OFF;
+	struct completion *comp;
+	int ret = 0;
+	unsigned long kalan;
+
+	if (kk_asama != 3 || kk_m3b_durdu())
+		return -EAGAIN;
+	if (ac && !kk_bt_kapi_hazir()) {
+		pr_warn("kk: m3b: bcpu ac RED: kk-bt-kapi (UART4) hazir degil\n");
+		return -ENODEV;
+	}
+	hi_sdio = oal_get_sdio_default_handler();
+	pm = wlan_pm_get_drv();
+	if (!hi_sdio || !hi_sdio->func || !pm)
+		return -ENODEV;
+
+	comp = ac ? &pm->st_open_bcpu_done : &pm->st_close_bcpu_done;
+	reinit_completion(comp);
+
+	if (ac)
+		atomic_inc(&kk_bcpu_ac_n);
+	else
+		atomic_inc(&kk_bcpu_kapa_n);
+
+	sdio_claim_host(hi_sdio->func);
+	oal_sdio_writel(hi_sdio->func, 1U << msg, HISDIO_REG_FUNC1_WRITE_MSG, &ret);
+	sdio_release_host(hi_sdio->func);
+	if (ret) {
+		pr_err("kk: m3b: bcpu %s: H2D msg %u yazma hatasi (%d)\n",
+		       ac ? "ac" : "kapa", msg, ret);
+		if (ac)
+			atomic_inc(&kk_bcpu_ac_hata);
+		else
+			atomic_inc(&kk_bcpu_kapa_hata);
+		kk_bcpu_son_rc = ret;
+		return ret;
+	}
+
+	/* Yoklama is parcacigini uyandir ki D2H ACK gecikmeden okunsun */
+	atomic_set(&kk_kes_bekleyen, 1);
+	wake_up(&kk_kes_wq);
+
+	kalan = wait_for_completion_timeout(comp, msecs_to_jiffies(1000));
+	if (!kalan) {
+		pr_warn("kk: m3b: bcpu %s: H2D msg %u -> D2H ACK zaman asimi (1000 ms; Wi-Fi surer)\n",
+			ac ? "ac" : "kapa", msg);
+		if (ac)
+			atomic_inc(&kk_bcpu_ac_hata);
+		else
+			atomic_inc(&kk_bcpu_kapa_hata);
+		kk_bcpu_son_rc = -ETIMEDOUT;
+		return -ETIMEDOUT;
+	}
+
+	if (ac) {
+		atomic_inc(&kk_bcpu_ac_ack);
+		kk_bcpu_acik = 1;
+	} else {
+		atomic_inc(&kk_bcpu_kapa_ack);
+		kk_bcpu_acik = 0;
+	}
+	kk_bcpu_son_rc = 0;
+	pr_info("kk: m3b: bcpu %s TAMAM (H2D %u -> D2H ACK %u, %u ms)\n",
+		ac ? "ac" : "kapa", msg,
+		ac ? D2H_MSG_OPEN_BCPU_ACK : D2H_MSG_CLOSE_BCPU_ACK,
+		1000u - jiffies_to_msecs(kalan));
+	return 0;
+}
+
+static ssize_t bcpu_show(struct kobject *k, struct kobj_attribute *a, char *b)
+{
+	int acik, rc;
+
+	mutex_lock(&kk_bcpu_kilit);
+	acik = kk_bcpu_acik;
+	rc = kk_bcpu_son_rc;
+	mutex_unlock(&kk_bcpu_kilit);
+	return sysfs_emit(b, "acik=%d bt_kapi=%d ac_n=%d ac_ack=%d ac_hata=%d kapa_n=%d kapa_ack=%d kapa_hata=%d son_rc=%d\n",
+			  acik, kk_bt_kapi_hazir(),
+			  atomic_read(&kk_bcpu_ac_n), atomic_read(&kk_bcpu_ac_ack), atomic_read(&kk_bcpu_ac_hata),
+			  atomic_read(&kk_bcpu_kapa_n), atomic_read(&kk_bcpu_kapa_ack), atomic_read(&kk_bcpu_kapa_hata),
+			  rc);
+}
+
+static ssize_t bcpu_store(struct kobject *k, struct kobj_attribute *a, const char *buf, size_t len)
+{
+	int r;
+
+	if (sysfs_streq(buf, "ac")) {
+		mutex_lock(&kk_bcpu_kilit);
+		r = kk_m3b_bcpu_komut(1);
+		mutex_unlock(&kk_bcpu_kilit);
+		return r ? r : len;
+	}
+	if (sysfs_streq(buf, "kapa")) {
+		mutex_lock(&kk_bcpu_kilit);
+		r = kk_m3b_bcpu_komut(0);
+		mutex_unlock(&kk_bcpu_kilit);
+		return r ? r : len;
+	}
+	return -EINVAL;
+}
+static struct kobj_attribute kk_bcpu_attr = __ATTR_RW(bcpu);
+#endif
 static struct kobj_attribute kk_durum_attr = __ATTR_RO(durum);
 
 static int __init kk_m3b_sysfs(void)
@@ -1112,6 +1235,10 @@ static int __init kk_m3b_sysfs(void)
 		pr_warn("kk: m3b: kesme sysfs yok\n");
 	if (k && sysfs_create_file(k, &kk_frw_timer_attr.attr))
 		pr_warn("kk: m3b: frw_timer sysfs yok\n");
+#ifdef CONFIG_KK_BT_KAPI
+	if (k && sysfs_create_file(k, &kk_bcpu_attr.attr))
+		pr_warn("kk: m3b: bcpu sysfs yok\n");
+#endif
 #ifdef CONFIG_KK_HI1102_M3C
 	if (k && sysfs_create_file(k, &kk_m3c_durum_attr.attr))
 		pr_warn("kk: m3c: sysfs yok\n");

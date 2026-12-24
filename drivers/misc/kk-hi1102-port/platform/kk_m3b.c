@@ -1088,6 +1088,12 @@ static ssize_t m3c_durum_show(struct kobject *k, struct kobj_attribute *a, char 
 }
 static struct kobj_attribute kk_m3c_durum_attr = __ATTR_RO(m3c_durum);
 #endif
+extern int kk_frw_timer_durum_yaz(char *b, int boy);
+static ssize_t frw_timer_show(struct kobject *k, struct kobj_attribute *a, char *b)
+{
+	return kk_frw_timer_durum_yaz(b, PAGE_SIZE);
+}
+static struct kobj_attribute kk_frw_timer_attr = __ATTR_RO(frw_timer);
 static struct kobj_attribute kk_durum_attr = __ATTR_RO(durum);
 
 static int __init kk_m3b_sysfs(void)
@@ -1104,6 +1110,8 @@ static int __init kk_m3b_sysfs(void)
 		pr_warn("kk: m3b: aogpio sysfs yok\n");
 	if (k && sysfs_create_file(k, &kk_kesme_attr.attr))
 		pr_warn("kk: m3b: kesme sysfs yok\n");
+	if (k && sysfs_create_file(k, &kk_frw_timer_attr.attr))
+		pr_warn("kk: m3b: frw_timer sysfs yok\n");
 #ifdef CONFIG_KK_HI1102_M3C
 	if (k && sysfs_create_file(k, &kk_m3c_durum_attr.attr))
 		pr_warn("kk: m3c: sysfs yok\n");

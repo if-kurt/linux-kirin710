@@ -14,9 +14,14 @@ extern "C" {
 #include "frw_timer.h"
 #include "frw_main.h"
 #include "frw_task.h"
+#include <linux/moduleparam.h>
+#include <linux/kernel.h>
 
 #undef  THIS_FILE_ID
 #define THIS_FILE_ID OAM_FILE_ID_FRW_TIMER_C
+
+#define KK_FRW_MIN_MS  FRW_TIMER_DEFAULT_TIME
+#define KK_FRW_MAX_MS  5000U
 
 /*****************************************************************************
   2 ????????????
@@ -24,6 +29,7 @@ extern "C" {
 oal_dlist_head_stru         g_ast_timer_list[WLAN_FRW_MAX_NUM_CORES];
 oal_spin_lock_stru          g_ast_timer_list_spinlock[WLAN_FRW_MAX_NUM_CORES];
 oal_timer_list_stru         g_st_timer;
+static oal_timer_list_stru  g_st_timer_def;
 oal_spin_lock_stru          g_st_sys_timer_spinlock;    //????timer????????????????????
 oal_uint32                  g_ul_stop_timestamp = 0;
 oal_uint32                  g_ul_restart_timestamp = 0;
@@ -31,6 +37,13 @@ oal_uint32                  g_ul_max_deep_sleep_time = 0;        //?????????????
 oal_uint32                  g_ul_need_restart = OAL_FALSE;
 oal_uint32                  g_ul_frw_open = OAL_FALSE;  //????timer????????????????
 oal_uint32                  g_ul_frw_timer_running = 0; //timer????????
+/* 0=classic 10ms CPU0-pinned, 1=dynamic next-expiry + idle stop unbound (default), 2=dynamic + TIMER_DEFERRABLE */
+static int                  kk_frw_timer_kip = 1;
+static oal_uint32           g_ul_frw_inited = 0;
+static oal_uint32           g_ul_frw_stop_cnt = 0;
+static oal_uint32           g_ul_frw_defer_cnt = 0;
+static oal_uint32           g_ul_frw_event_cnt = 0;
+static oal_uint32           g_ul_frw_last_delay_ms = 0;
 
 
 #ifdef _PRE_DEBUG_MODE
@@ -46,10 +59,196 @@ OAL_STATIC OAL_INLINE oal_void __frw_timer_immediate_destroy_timer(oal_uint32 ul
                                                                                oal_uint32 ul_line_num,
                                                                                frw_timeout_stru *pst_timeout);
 
+extern oal_uint8 g_uc_timer_pause;
+#if defined(_PRE_FRW_TIMER_BIND_CPU) && defined(CONFIG_NR_CPUS)
+extern oal_uint32 g_ul_frw_timer_cpu_count[CONFIG_NR_CPUS];
+#endif
+
+/* Strict lock hierarchy: g_st_sys_timer_spinlock (outer) -> g_ast_timer_list_spinlock (inner). */
+static void kk_frw_scan_list(oal_uint32 *p_min_ms, oal_bool_enum_uint8 *p_has_due, oal_uint32 *p_active)
+{
+    oal_uint32 now_ms = (oal_uint32)OAL_TIME_GET_STAMP_MS();
+    oal_uint32 min_ms = 0xFFFFFFFFU;
+    oal_bool_enum_uint8 has_due = OAL_FALSE;
+    oal_uint32 active = 0;
+    oal_uint32 ul_core_id;
+
+    for (ul_core_id = 0; ul_core_id < WLAN_FRW_MAX_NUM_CORES; ul_core_id++)
+    {
+        oal_dlist_head_stru *pst_entry;
+
+        oal_spin_lock_bh(&g_ast_timer_list_spinlock[ul_core_id]);
+        pst_entry = g_ast_timer_list[ul_core_id].pst_next;
+        while (pst_entry && pst_entry != &g_ast_timer_list[ul_core_id])
+        {
+            frw_timeout_stru *pst_elem = OAL_DLIST_GET_ENTRY(pst_entry, frw_timeout_stru, st_entry);
+            pst_entry = pst_entry->pst_next;
+
+            if (OAL_TRUE == pst_elem->en_is_deleting || OAL_FALSE == pst_elem->en_is_enabled)
+            {
+                continue;
+            }
+            active++;
+            {
+                oal_uint32 elapsed = (oal_uint32)OAL_TIME_GET_RUNTIME(pst_elem->ul_time_stamp, now_ms);
+                if (elapsed >= pst_elem->ul_timeout && elapsed < FRW_TIMER_MAX_TIMEOUT)
+                {
+                    has_due = OAL_TRUE;
+                    min_ms = KK_FRW_MIN_MS;
+                }
+                else if (elapsed < pst_elem->ul_timeout)
+                {
+                    oal_uint32 rem = pst_elem->ul_timeout - elapsed;
+                    if (rem < min_ms)
+                    {
+                        min_ms = rem;
+                    }
+                }
+                else
+                {
+                    has_due = OAL_TRUE;
+                    min_ms = KK_FRW_MIN_MS;
+                }
+            }
+        }
+        oal_spin_unlock_bh(&g_ast_timer_list_spinlock[ul_core_id]);
+    }
+
+    if (0 == active)
+    {
+        *p_min_ms = 0;
+    }
+    else
+    {
+        if (min_ms < KK_FRW_MIN_MS)
+        {
+            min_ms = KK_FRW_MIN_MS;
+        }
+        if (min_ms > KK_FRW_MAX_MS)
+        {
+            min_ms = KK_FRW_MAX_MS;
+        }
+        *p_min_ms = min_ms;
+    }
+    *p_has_due = has_due;
+    *p_active = active;
+}
+
+static void kk_frw_arm_locked(oal_uint32 delay_ms)
+{
+    int kip = READ_ONCE(kk_frw_timer_kip);
+    oal_timer_list_stru *t = (kip == 2) ? &g_st_timer_def : &g_st_timer;
+    oal_timer_list_stru *other = (kip == 2) ? &g_st_timer : &g_st_timer_def;
+
+    if (timer_pending(&other->timer))
+    {
+        del_timer(&other->timer);
+    }
+    if (OAL_TRUE != g_ul_frw_open || OAL_TRUE == g_uc_timer_pause)
+    {
+        return;
+    }
+
+    if (kip == 0)
+    {
+        g_ul_frw_last_delay_ms = FRW_TIMER_DEFAULT_TIME;
+#ifdef _PRE_FRW_TIMER_BIND_CPU
+        if (!timer_pending(&t->timer))
+        {
+            oal_timer_start_on(t, FRW_TIMER_DEFAULT_TIME, 0);
+        }
+        else
+        {
+            oal_timer_start(t, FRW_TIMER_DEFAULT_TIME);
+        }
+#else
+        oal_timer_start(t, FRW_TIMER_DEFAULT_TIME);
+#endif
+        return;
+    }
+
+    if (0 == delay_ms)
+    {
+        if (timer_pending(&t->timer))
+        {
+            del_timer(&t->timer);
+        }
+        g_ul_frw_stop_cnt++;
+        g_ul_frw_last_delay_ms = 0;
+        return;
+    }
+
+    /* Unbound mod_timer: avoids add_timer_on BUG_ON when pending and lets timer migration avoid waking idle CPU0. */
+    mod_timer(&t->timer, jiffies + msecs_to_jiffies(delay_ms));
+    g_ul_frw_last_delay_ms = delay_ms;
+}
+
+static void kk_frw_rearm_all(void)
+{
+    oal_uint32 min_ms = 0, active = 0;
+    oal_bool_enum_uint8 has_due = OAL_FALSE;
+
+    if (!READ_ONCE(g_ul_frw_inited))
+    {
+        return;
+    }
+    oal_spin_lock_bh(&g_st_sys_timer_spinlock);
+    if (OAL_TRUE == g_ul_frw_open && OAL_FALSE == g_uc_timer_pause)
+    {
+        if (READ_ONCE(kk_frw_timer_kip) == 0)
+        {
+            kk_frw_arm_locked(FRW_TIMER_DEFAULT_TIME);
+        }
+        else
+        {
+            kk_frw_scan_list(&min_ms, &has_due, &active);
+            kk_frw_arm_locked(min_ms);
+        }
+    }
+    oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
+}
+
+static int kk_frw_kip_yaz(const char *v, const struct kernel_param *kp)
+{
+    int n, r = kstrtoint(v, 0, &n);
+
+    if (r || n < 0 || n > 2)
+        return -EINVAL;
+    WRITE_ONCE(*(int *)kp->arg, n);
+    kk_frw_rearm_all();
+    pr_info("kk: frw_timer: kip=%d\n", n);
+    return 0;
+}
+static const struct kernel_param_ops kk_frw_kip_ops = { .set = kk_frw_kip_yaz, .get = param_get_int };
+core_param_cb(kk_frw_timer_kip, &kk_frw_kip_ops, &kk_frw_timer_kip, 0644);
+
+int kk_frw_timer_durum_yaz(char *b, int boy)
+{
+    oal_uint32 min_ms = 0, active = 0;
+    oal_bool_enum_uint8 has_due = OAL_FALSE;
+    oal_uint32 cpu0_cnt = 0;
+
+    if (READ_ONCE(g_ul_frw_inited))
+    {
+        smp_rmb();
+        kk_frw_scan_list(&min_ms, &has_due, &active);
+    }
+#if defined(_PRE_FRW_TIMER_BIND_CPU) && defined(CONFIG_NR_CPUS)
+    cpu0_cnt = g_ul_frw_timer_cpu_count[0];
+#endif
+    return scnprintf(b, boy, "kip=%d acik=%u etkin=%u sonraki_ms=%u calisan=%u bos_dur=%u ertele=%u olay=%u son_ms=%u cpu0=%u\n",
+                     READ_ONCE(kk_frw_timer_kip), g_ul_frw_open, active, min_ms,
+                     g_ul_frw_timer_running, g_ul_frw_stop_cnt, g_ul_frw_defer_cnt,
+                     g_ul_frw_event_cnt, g_ul_frw_last_delay_ms, cpu0_cnt);
+}
+EXPORT_SYMBOL(kk_frw_timer_durum_yaz);
+
 
 
 oal_void  frw_timer_sys_start(void)
 {
+    oal_uint32 min_ms = 0, active = 0;
+    oal_bool_enum_uint8 has_due = OAL_FALSE;
 
     OAL_IO_PRINT("frw_timer_sys_start\r\n");
 
@@ -57,12 +256,16 @@ oal_void  frw_timer_sys_start(void)
 
     if(OAL_FALSE==g_ul_frw_open)
     {
-    #ifdef _PRE_FRW_TIMER_BIND_CPU
-        oal_timer_start_on(&g_st_timer, FRW_TIMER_DEFAULT_TIME, 0);
-    #else
-        oal_timer_start(&g_st_timer, FRW_TIMER_DEFAULT_TIME);
-    #endif
         g_ul_frw_open = OAL_TRUE;
+        if (READ_ONCE(kk_frw_timer_kip) == 0)
+        {
+            kk_frw_arm_locked(FRW_TIMER_DEFAULT_TIME);
+        }
+        else
+        {
+            kk_frw_scan_list(&min_ms, &has_due, &active);
+            kk_frw_arm_locked(min_ms);
+        }
     }
 
     oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
@@ -83,6 +286,7 @@ oal_void  frw_timer_sys_stop(void)
         oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
 
         oal_timer_delete_sync(&g_st_timer);
+        oal_timer_delete_sync(&g_st_timer_def);
 
         return;
     }
@@ -100,11 +304,7 @@ oal_void  frw_timer_sys_restart(void)
     /*Only restart when TRUE*/
     if(OAL_TRUE==g_ul_frw_open)
     {
-        #ifdef _PRE_FRW_TIMER_BIND_CPU
-            oal_timer_start_on(&g_st_timer, FRW_TIMER_DEFAULT_TIME, 0);
-        #else
-            oal_timer_start(&g_st_timer, FRW_TIMER_DEFAULT_TIME);
-        #endif
+        kk_frw_arm_locked(FRW_TIMER_DEFAULT_TIME);
     }
 
     oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
@@ -124,7 +324,13 @@ oal_void  frw_timer_init(oal_uint32 ul_delay, oal_timer_func p_func, oal_uint ui
         oal_spin_lock_init(&g_ast_timer_list_spinlock[ul_core_id]);
     }
     oal_timer_init(&g_st_timer, ul_delay, p_func, ui_arg);
+    timer_setup(&g_st_timer_def.timer, kk_oal_timer_tramp, TIMER_DEFERRABLE);
+    g_st_timer_def.timer.expires = jiffies + msecs_to_jiffies(ul_delay);
+    g_st_timer_def.func = p_func;
+    g_st_timer_def.data = ui_arg;
     oal_spin_lock_init(&g_st_sys_timer_spinlock);
+    smp_wmb();
+    WRITE_ONCE(g_ul_frw_inited, 1);
 
     //frw_timer_sys_start();
 
@@ -136,7 +342,10 @@ oal_void  frw_timer_init(oal_uint32 ul_delay, oal_timer_func p_func, oal_uint ui
 
 oal_void  frw_timer_exit(oal_void)
 {
+    WRITE_ONCE(g_ul_frw_inited, 0);
+    smp_wmb();
     oal_timer_delete_sync(&g_st_timer);
+    oal_timer_delete_sync(&g_st_timer_def);
 }
 
 
@@ -410,6 +619,11 @@ oal_uint32  frw_timer_timeout_proc(frw_event_mem_stru *pst_timeout_event)
         OAM_WARNING_LOG1(0, OAM_SF_FRW, "{frw_timer_timeout_proc:: timeout process exucte time too long time[%d]}", ul_runtime);
     }
 
+    if (READ_ONCE(kk_frw_timer_kip) != 0)
+    {
+        kk_frw_rearm_all();
+    }
+
     return OAL_SUCC;
 }
 
@@ -473,6 +687,11 @@ oal_void  frw_timer_create_timer(
     }
 
     oal_spin_unlock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
+
+    if (READ_ONCE(kk_frw_timer_kip) != 0)
+    {
+        kk_frw_rearm_all();
+    }
 
     return;
 }
@@ -540,6 +759,10 @@ oal_void  frw_timer_immediate_destroy_timer(oal_uint32 ul_file_id,
     oal_spin_lock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
     __frw_timer_immediate_destroy_timer(ul_file_id, ul_line_num, pst_timeout);
     oal_spin_unlock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
+    if (READ_ONCE(kk_frw_timer_kip) != 0)
+    {
+        kk_frw_rearm_all();
+    }
 }
 
 
@@ -551,12 +774,17 @@ oal_void  frw_timer_restart_timer(frw_timeout_stru *pst_timeout, oal_uint32 ul_t
         return;
     }
 
-
+    oal_spin_lock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
     pst_timeout->ul_time_stamp      = (oal_uint32)OAL_TIME_GET_STAMP_MS();
     pst_timeout->ul_timeout         = ul_timeout;
     pst_timeout->en_is_periodic     = en_is_periodic;
     pst_timeout->en_is_enabled      = OAL_TRUE;
     pst_timeout->en_is_deleting     = OAL_FALSE;
+    oal_spin_unlock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
+    if (READ_ONCE(kk_frw_timer_kip) != 0)
+    {
+        kk_frw_rearm_all();
+    }
 }
 
 
@@ -569,7 +797,13 @@ oal_void  frw_timer_stop_timer(frw_timeout_stru *pst_timeout)
         return;
     }
 
+    oal_spin_lock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
     pst_timeout->en_is_enabled = OAL_FALSE;
+    oal_spin_unlock_bh(&g_ast_timer_list_spinlock[pst_timeout->ul_core_id]);
+    if (READ_ONCE(kk_frw_timer_kip) != 0)
+    {
+        kk_frw_rearm_all();
+    }
 }
 
 
@@ -627,6 +861,42 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
        return;
     }
 
+    if (READ_ONCE(kk_frw_timer_kip) != 0)
+    {
+        oal_uint32 min_ms = 0, active = 0;
+        oal_bool_enum_uint8 has_due = OAL_FALSE;
+
+        oal_spin_lock_bh(&g_st_sys_timer_spinlock);
+        if (OAL_TRUE != g_ul_frw_open)
+        {
+            oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
+            return;
+        }
+        kk_frw_scan_list(&min_ms, &has_due, &active);
+        if (0 == active)
+        {
+            g_ul_frw_stop_cnt++;
+            g_ul_frw_last_delay_ms = 0;
+            oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
+            return;
+        }
+        if (OAL_FALSE == has_due)
+        {
+            g_ul_frw_defer_cnt++;
+            kk_frw_arm_locked(min_ms);
+            oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
+            return;
+        }
+        g_ul_frw_event_cnt++;
+        /* Safety fallback until frw_timer_timeout_proc() completes and re-arms to exact next expiry. */
+        kk_frw_arm_locked(100);
+        oal_spin_unlock_bh(&g_st_sys_timer_spinlock);
+    }
+    else
+    {
+        g_ul_frw_event_cnt++;
+    }
+
 /*lint -e539*//*lint -e830*/
 #ifdef _PRE_WLAN_FEATURE_SMP_SUPPORT
     for(ul_core_id = 0; ul_core_id < WLAN_FRW_MAX_NUM_CORES; ul_core_id++)
@@ -676,7 +946,10 @@ oal_void  frw_timer_timeout_proc_event(oal_uint ui_arg)
 #endif
 /*lint +e539*//*lint +e830*/
     /* ?????????? */
-    frw_timer_sys_restart();
+    if (READ_ONCE(kk_frw_timer_kip) == 0)
+    {
+        frw_timer_sys_restart();
+    }
 
 }
 

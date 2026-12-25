@@ -36,6 +36,9 @@ static struct {
 	void *bayrak_ctx;
 	int (*bc_fn)(void *ctx);
 	void *bc_ctx;
+	void (*vbus_fn)(void *ctx, int vbus);
+	void *vbus_ctx;
+	bool vbus_sahte_acik;
 	bool calisiyor;
 	struct kk_f4_durum d;
 	struct kk_f4_ayar ay;
@@ -43,8 +46,9 @@ static struct {
 	atomic_t bc_sonuc;
 	const char *son_neden;
 	int son_vbus, son_s0, son_mevcut;
-	unsigned int n_yaz, n_hata, n_bc;
+	unsigned int n_yaz, n_hata, n_bc, n_vbus_gecis;
 } f4 = {
+	.vbus_sahte_acik = true,
 	.tavan = ATOMIC_INIT(KK_HI_IIN_TAVAN),
 	.bc_sonuc = ATOMIC_INIT(-1),
 	.son_vbus = -1,
@@ -88,6 +92,20 @@ void kk_faz4_bc_birak(void)
 	WRITE_ONCE(f4.bc_fn, NULL);
 }
 EXPORT_SYMBOL_GPL(kk_faz4_bc_birak);
+
+void kk_faz4_vbus_kaydet(void (*fn)(void *ctx, int vbus), void *ctx)
+{
+	WRITE_ONCE(f4.vbus_ctx, ctx);
+	smp_wmb();
+	WRITE_ONCE(f4.vbus_fn, fn);
+}
+EXPORT_SYMBOL_GPL(kk_faz4_vbus_kaydet);
+
+void kk_faz4_vbus_birak(void)
+{
+	WRITE_ONCE(f4.vbus_fn, NULL);
+}
+EXPORT_SYMBOL_GPL(kk_faz4_vbus_birak);
 
 int kk_faz4_tavan_ma(void)
 {
@@ -149,6 +167,23 @@ static void kk_f4_is(struct work_struct *w)
 	f4.son_mevcut = g.mevcut_ma;
 	atomic_set(&f4.tavan, c.tavan_ma);
 
+	/*
+	 * G162 BC1.2 sicak takma: yalniz gercek VBUS=0 cikarmasinda CTRL2/CTRL0 sahte-VBUS
+	 * bitlerini dusur (gadget D+ pull-up'i temiz duser). Bagli oturumda (VBUS=1 sabit)
+	 * hic dokunulmaz.
+	 */
+	if (g.pmic_vbus == 0 && !g.otg_aktif && f4.vbus_sahte_acik) {
+		void (*vfn)(void *ctx, int vbus) = READ_ONCE(f4.vbus_fn);
+		void *vctx = READ_ONCE(f4.vbus_ctx);
+
+		smp_rmb();
+		if (vfn) {
+			vfn(vctx, 0);
+			f4.vbus_sahte_acik = false;
+			f4.n_vbus_gecis++;
+		}
+	}
+
 	if (c.bc_tetikle && bc && !g.otg_aktif) {
 		int (*fn)(void *ctx) = READ_ONCE(f4.bc_fn);
 		void *bctx = READ_ONCE(f4.bc_ctx);
@@ -163,6 +198,19 @@ static void kk_f4_is(struct work_struct *w)
 				dev_info(f4.dev, "kk: faz4: cikar-tak BC1.2 sonuc=%s (bc_say=%u)\n",
 					 kk_f4_tip_ad(ntip), f4.n_bc);
 			}
+		}
+	}
+
+	/* BC1.2 bittikten sonra (veya bc=0 ise dogrudan) VBUS=1 donusunde sahte-VBUS'u geri ac */
+	if (g.pmic_vbus == 1 && !g.otg_aktif && !f4.vbus_sahte_acik) {
+		void (*vfn)(void *ctx, int vbus) = READ_ONCE(f4.vbus_fn);
+		void *vctx = READ_ONCE(f4.vbus_ctx);
+
+		smp_rmb();
+		if (vfn) {
+			vfn(vctx, 1);
+			f4.vbus_sahte_acik = true;
+			f4.n_vbus_gecis++;
 		}
 	}
 
@@ -211,13 +259,13 @@ int kk_faz4_durum_yaz(char *buf, size_t n)
 				 bc, iin, kk_f4_tip_ad(atomic_read(&f4.bc_sonuc)), atomic_read(&f4.tavan));
 	mutex_lock(&f4.kilit);
 	o = scnprintf(buf, n,
-		      "etkin=1 bc=%u iin=%u tip=%s vbus=%d buck_ok=%d dpm=%d mevcut_ma=%d tavan_ma=%d dcp_tavan=%d dpm_kilit=%d vbus_dustu=%d kilit=%d iin_yaz=%u iin_hata=%u bc_yeniden=%u neden=%s\n",
+		      "etkin=1 bc=%u iin=%u tip=%s vbus=%d buck_ok=%d dpm=%d mevcut_ma=%d tavan_ma=%d dcp_tavan=%d dpm_kilit=%d vbus_dustu=%d kilit=%d iin_yaz=%u iin_hata=%u bc_yeniden=%u vbus_gecis=%u neden=%s\n",
 		      bc, iin, kk_f4_tip_ad(f4.d.bc_tip), f4.son_vbus,
 		      f4.son_s0 >= 0 ? !!(f4.son_s0 & KK_F4_S0_BUCK_OK) : -1,
 		      f4.son_s0 >= 0 ? !!(f4.son_s0 & KK_F4_S0_DPM) : -1,
 		      f4.son_mevcut, atomic_read(&f4.tavan), f4.ay.dcp_tavan_ma,
 		      f4.d.dpm_kilit, f4.d.vbus_dustu, f4.d.kilit,
-		      f4.n_yaz, f4.n_hata, f4.n_bc,
+		      f4.n_yaz, f4.n_hata, f4.n_bc, f4.n_vbus_gecis,
 		      f4.son_neden ? f4.son_neden : "-");
 	mutex_unlock(&f4.kilit);
 	return o;

@@ -282,8 +282,32 @@ static int kk_usb_bc_calistir(void *ctx)
 	kk_faz4_bc_sonuc(z.tip);
 	return z.tip;
 }
+
+/*
+ * G162 BC1.2 sicak takma: yalniz VBUS 1->0 / 0->1 gecislerinde, G32 ilk kurulumunda
+ * zaten yazilan CTRL2_VBUSVLD ve CTRL0_SESSVLD bitlerini kapatip geri acar (geri okuma + kayit).
+ */
+static void kk_usb_vbus_ayarla(void *ctx, int vbus)
+{
+	struct kk_usb *k = ctx;
+	u32 c2 = vbus ? CTRL2_VBUSVLD : 0;
+	u32 c0 = vbus ? CTRL0_SESSVLD : 0;
+
+	mutex_lock(&k->bc_kilit);
+	if (!kk_otg_okunur(k)) {
+		dev_warn(k->dev, "kk: usb: faz4 vbus=%d atlandi: otg_bc erisilemez\n", vbus);
+		mutex_unlock(&k->bc_kilit);
+		return;
+	}
+	kk_rmw_otg(k, vbus ? "CTRL2 vbusvld=1 (vbus dondu)" : "CTRL2 vbusvld=0 (vbus dustu)",
+		   OTG_CTRL2, CTRL2_VBUSVLD, c2);
+	kk_rmw_otg(k, vbus ? "CTRL0 sessvld=1 (vbus dondu)" : "CTRL0 sessvld=0 (vbus dustu)",
+		   OTG_CTRL0, CTRL0_SESSVLD, c0);
+	mutex_unlock(&k->bc_kilit);
+}
 #else
 static int kk_usb_bc_calistir(void *ctx) { return -1; }
+static void kk_usb_vbus_ayarla(void *ctx, int vbus) { }
 #endif
 
 static int kk_usb_probe(struct platform_device *pdev)
@@ -331,9 +355,11 @@ static int kk_usb_probe(struct platform_device *pdev)
 	/* G156-C: VBUS varsa BC1.2 yalniz dwc3 cocugu/gadget baglanmadan ONCE kosar */
 	kk_usb_bc_calistir(k);
 	kk_faz4_bc_kaydet(kk_usb_bc_calistir, k);
+	kk_faz4_vbus_kaydet(kk_usb_vbus_ayarla, k);
 
 	ret = of_platform_populate(np, NULL, NULL, dev);
 	if (ret) {
+		kk_faz4_vbus_birak();
 		kk_faz4_bc_birak();
 		return dev_err_probe(dev, ret, "kk: usb: dwc3 cocugu olusturulamadi\n");
 	}
@@ -343,6 +369,7 @@ static int kk_usb_probe(struct platform_device *pdev)
 
 static void kk_usb_remove(struct platform_device *pdev)
 {
+	kk_faz4_vbus_birak();
 	kk_faz4_bc_birak();
 	of_platform_depopulate(&pdev->dev);
 }

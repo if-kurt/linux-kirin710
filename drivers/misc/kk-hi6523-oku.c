@@ -31,6 +31,7 @@
 #include "kk-hi6523.h"
 #include "kk-sarj.h"
 #include "kk-otg.h"
+#include "kk-faz4.h"
 #if IS_ENABLED(CONFIG_KK_OTG)
 #include "kk-otg-karar.h"
 #endif
@@ -176,7 +177,21 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 }
 static DEVICE_ATTR_RO(durum);
 
-static struct attribute *kk_attrs[] = { &dev_attr_durum.attr, NULL };
+#if IS_ENABLED(CONFIG_KK_FAZ4)
+static ssize_t faz4_durum_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	return kk_faz4_durum_yaz(buf, PAGE_SIZE);
+}
+static DEVICE_ATTR_RO(faz4_durum);
+#endif
+
+static struct attribute *kk_attrs[] = {
+	&dev_attr_durum.attr,
+#if IS_ENABLED(CONFIG_KK_FAZ4)
+	&dev_attr_faz4_durum.attr,
+#endif
+	NULL
+};
 ATTRIBUTE_GROUPS(kk);
 
 #if IS_ENABLED(CONFIG_KK_HI6523_DENEY) || IS_ENABLED(CONFIG_KK_SARJ_POLITIKA)
@@ -218,6 +233,21 @@ static int kk_d_pil(void *ctx, int *vbat_mv, int *ibat_ma, int *pil_mc, bool *ge
 static int kk_d_cc(void *ctx, u32 *cl_out, u32 *cl_in)
 {
 	return kk_sensor_coul_cc(cl_out, cl_in);
+}
+#endif
+
+#if IS_ENABLED(CONFIG_KK_FAZ4)
+/* G156-C: YALNIZ 0x60 [6:2] (IIN) beyaz listeli yazma (kod 2/4/9/14); baska adres/kod -EPERM */
+static noinline int kk_d_iin_yaz(void *ctx, u8 v)
+{
+	if (!kk_f4_deger_izinli(v))
+		return -EPERM;
+	return i2c_smbus_write_byte_data(ctx, KK_HI_BUCK0, v);
+}
+
+static int kk_d_vbus(void *ctx, int *val)
+{
+	return kk_sensor_vbus(val);
 }
 #endif
 
@@ -267,12 +297,18 @@ static int kk_probe(struct i2c_client *c)
 	if (of_property_read_bool(c->dev.of_node, "karakutu,sarj-politika")) {
 		struct kk_sarj_arka a = { .ad = "hi6523 i2c6 0x6B", .ctx = c, .oku = kk_d_oku, .chg0_yaz = kk_d_chg0_yaz,
 					  .wdt_yaz = kk_d_wdt_yaz, .besle_yaz = kk_d_besle_yaz, .pil = kk_d_pil,
-					  .cc = kk_d_cc };
+					  .cc = kk_d_cc,
+#if IS_ENABLED(CONFIG_KK_FAZ4)
+					  .iin_yaz = kk_d_iin_yaz, .vbus = kk_d_vbus,
+#endif
+					};
 
 		h->s = kk_sarj_baslat(&c->dev, &a);
 		if (IS_ERR(h->s)) {
 			dev_warn(&c->dev, "kk: hi6523: sarj politikasi baslatilamadi: %ld\n", PTR_ERR(h->s));
 			h->s = NULL;
+		} else {
+			kk_faz4_baslat(&c->dev, &a, kk_sarj_faz4_bayrak, h->s);
 		}
 	}
 #endif
@@ -307,6 +343,7 @@ static void kk_remove(struct i2c_client *c)
 	kk_deney_birak();
 #endif
 #if IS_ENABLED(CONFIG_KK_SARJ_POLITIKA)
+	kk_faz4_durdur();
 	kk_sarj_durdur(h->s);
 #endif
 	WRITE_ONCE(h->durdu, true);

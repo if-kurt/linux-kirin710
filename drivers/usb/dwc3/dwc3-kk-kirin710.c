@@ -18,13 +18,16 @@
  */
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/spmi.h>
+#include "../../misc/kk-faz4.h"
 
 /* PERI CRG (fff35000) */
 #define CRG_PEREN0		0x000
@@ -70,6 +73,7 @@ struct kk_usb {
 	struct device *dev;
 	void __iomem *otg;
 	struct regmap *crg, *pctrl, *sctrl, *pmic;
+	struct mutex bc_kilit;
 	u32 eye;
 };
 
@@ -210,6 +214,78 @@ static int kk_usb_release(struct kk_usb *k)
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_KK_FAZ4)
+#define PMIC_VBUS_DURUM		0x06	/* b1 = VBUS (yalniz okuma) */
+
+static unsigned int kk_bc_rd(void *ctx, unsigned int off)
+{
+	struct kk_usb *k = ctx;
+
+	return kk_f4_bc_okuma_izinli(off) ? readl(k->otg + off) : 0;
+}
+
+/* G156-C: TEK BC1.2 YAZMA ISLEVI (B1-B3 beyaz listeli: +0x24/+0x28/+0x2C) */
+static noinline void kk_bc_wr(void *ctx, unsigned int off, unsigned int val)
+{
+	struct kk_usb *k = ctx;
+
+	if (off == KK_F4_BC_CTRL3 || off == KK_F4_BC_CTRL4 || off == KK_F4_BC_CTRL5)
+		writel(val, k->otg + off);
+}
+
+static void kk_bc_ms(void *ctx, unsigned int ms)
+{
+	msleep(ms);
+}
+
+static unsigned int kk_bc_now(void *ctx)
+{
+	return jiffies_to_msecs(jiffies);
+}
+
+static int kk_usb_bc_calistir(void *ctx)
+{
+	struct kk_usb *k = ctx;
+	struct kk_f4_bc_io io = {
+		.ctx = k,
+		.rd = kk_bc_rd,
+		.wr = kk_bc_wr,
+		.ms = kk_bc_ms,
+		.now_ms = kk_bc_now,
+		.dcp_kapat = 1,
+	};
+	struct kk_f4_bc_ozet z;
+	unsigned int v = 0, i;
+
+	if (!kk_faz4_bc_acik())
+		return -1;
+	mutex_lock(&k->bc_kilit);
+	if (!kk_otg_okunur(k)) {
+		dev_info(k->dev, "kk: usb: faz4 BC atlandi: otg_bc erisilemez\n");
+		mutex_unlock(&k->bc_kilit);
+		return -1;
+	}
+	if (!k->pmic || regmap_read(k->pmic, PMIC_VBUS_DURUM, &v) || !(v & BIT(1))) {
+		dev_info(k->dev, "kk: usb: faz4 BC atlandi: PMIC VBUS=%s\n",
+			 k->pmic ? ((v & BIT(1)) ? "1" : "0 ya da okunamadi") : "okunamaz");
+		mutex_unlock(&k->bc_kilit);
+		return -1;
+	}
+	kk_f4_bc_kos(&io, &z);
+	mutex_unlock(&k->bc_kilit);
+
+	for (i = 0; i < z.iz_n; i++)
+		dev_info(k->dev, "kk: usb: faz4 BC yazma %u: ofs 0x%02x <- 0x%08x\n",
+			 i, z.iz_off[i], z.iz_val[i]);
+	dev_info(k->dev, "kk: usb: faz4 BC tip=%s (%u ms, yazma=%d, red=%d, hata=%d) son CTRL3=0x%08x CTRL4=0x%08x CTRL5=0x%08x\n",
+		 kk_f4_tip_ad(z.tip), z.sure_ms, z.yazma, z.red, z.hata, z.son[0], z.son[1], z.son[2]);
+	kk_faz4_bc_sonuc(z.tip);
+	return z.tip;
+}
+#else
+static int kk_usb_bc_calistir(void *ctx) { return -1; }
+#endif
+
 static int kk_usb_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -221,6 +297,7 @@ static int kk_usb_probe(struct platform_device *pdev)
 	if (!k)
 		return -ENOMEM;
 	k->dev = dev;
+	mutex_init(&k->bc_kilit);
 	k->otg = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(k->otg))
 		return PTR_ERR(k->otg);
@@ -250,15 +327,23 @@ static int kk_usb_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	kk_faz4_dt(np);
+	/* G156-C: VBUS varsa BC1.2 yalniz dwc3 cocugu/gadget baglanmadan ONCE kosar */
+	kk_usb_bc_calistir(k);
+	kk_faz4_bc_kaydet(kk_usb_bc_calistir, k);
+
 	ret = of_platform_populate(np, NULL, NULL, dev);
-	if (ret)
+	if (ret) {
+		kk_faz4_bc_birak();
 		return dev_err_probe(dev, ret, "kk: usb: dwc3 cocugu olusturulamadi\n");
-	dev_info(dev, "kk: usb: kirin710 USB2 (DWC3) hazir; cocuk dwc3 olusturuldu, yalniz cihaz modu\n");
+	}
+	dev_info(dev, "kk: usb: kirin710 USB2 (DWC3) hazir; cocuk dwc3 olusturuldu\n");
 	return 0;
 }
 
 static void kk_usb_remove(struct platform_device *pdev)
 {
+	kk_faz4_bc_birak();
 	of_platform_depopulate(&pdev->dev);
 }
 

@@ -560,6 +560,26 @@ int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in)
 }
 EXPORT_SYMBOL_GPL(kk_sensor_coul_cc);
 
+/* G156-C: PMIC 0x06 b1 (VBUS) yalniz okuma; yazma yok */
+int kk_sensor_vbus(int *vbus)
+{
+	struct kk_sensor *k = READ_ONCE(kk_sensor_tek);
+	unsigned int v = 0;
+	int r;
+
+	if (!k || !vbus)
+		return -ENODEV;
+	r = kk_pmic_bul(k);
+	if (r)
+		return r;
+	r = regmap_read(k->pmic, 0x06, &v);
+	if (r)
+		return r;
+	*vbus = !!(v & BIT(1));
+	return 0;
+}
+EXPORT_SYMBOL_GPL(kk_sensor_vbus);
+
 int kk_sensor_soc_max(int *soc_mc, bool *gecerli)
 {
 	struct kk_sensor *k = READ_ONCE(kk_sensor_tek);

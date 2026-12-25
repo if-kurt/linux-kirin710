@@ -1130,6 +1130,16 @@ config KK_BT_KAPI
 	  or touching 0xfdf01000. Explicit sysfs trigger applies the compiled
 	  W1-W5 whitelist with read-back and creates the PL011 AMBA device.
 
+config KK_FAZ4
+	bool "Kara Kutu: 5V BC1.2 adapter detection and stepped DCP IIN limit"
+	depends on KK_SARJ_POLITIKA && KK_HI6523_O1
+	help
+	  Detects USB charger type (SDP/CDP/DCP/UNKNOWN) via Kirin 710 OTG_BC
+	  (+0x24/+0x28/+0x2C, read-only +0x44) at VBUS attach before gadget
+	  enumeration, keeping SDP/CDP/UNKNOWN at 470 mA with zero 0x60 writes
+	  and stepping hi6523 0x60 IIN up to 2000 mA only on confirmed 5V DCP.
+	  No FCP/high-voltage negotiation.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

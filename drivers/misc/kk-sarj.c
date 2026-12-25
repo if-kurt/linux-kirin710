@@ -46,6 +46,7 @@
 #include "kk-hi6523.h"
 #include "kk-sarj.h"
 #include "kk-otg.h"
+#include "kk-faz4.h"
 
 enum kk_durum { D_BASLA, D_DINLENME, D_BEKLE, D_SARJ, D_ENGEL, D_SIGORTA };
 static const char * const kk_durum_ad[] = { "BASLA", "DINLENME", "BEKLE", "SARJ", "ENGEL", "SIGORTA" };
@@ -212,10 +213,10 @@ static int kk_chg_en(struct kk_sarj *s, bool acik, const char *neden)
 			r = s->a.oku(s->a.ctx, KK_HI_CHG2, &c2);
 		if (r)
 			goto hata;
-		if (!kk_hi_param_uygun(b0, c1, c2)) {
+		if (!kk_hi_param_uygun_tavan(b0, c1, c2, kk_faz4_tavan_ma())) {
 			dev_warn(s->dev, "kk: sarj: parametre kapisi: VTERM=%d (<=%d) ICHG=%d (<=%d) IIN=%d (<=%d) -> sarj ACILMADI\n",
 				 kk_hi_vterm_mv(c2), KK_HI_VTERM_TAVAN, kk_hi_ichg_ma(c1), KK_HI_ICHG_TAVAN,
-				 kk_hi_iin_ma(b0), KK_HI_IIN_TAVAN);
+				 kk_hi_iin_ma(b0), kk_faz4_tavan_ma());
 			return -EPERM;
 		}
 	}
@@ -638,7 +639,7 @@ static void kk_adim(struct kk_sarj *s)
 			s->wdt_uyarildi = true;
 		}
 	}
-	param_ok = kk_hi_param_uygun(s->b0, s->c1, s->c2);
+	param_ok = kk_hi_param_uygun_tavan(s->b0, s->c1, s->c2, kk_faz4_tavan_ma());
 	dinlenik = abs(s->ibat) <= (int)s->ocv_ibat_ma;
 
 	/* 1. güvenlik engelleri (her durumda önce) */
@@ -1259,3 +1260,20 @@ void kk_sarj_durdur(struct kk_sarj *s)
 	cancel_work_sync(&s->sigorta_isi);
 	WRITE_ONCE(kk_tek, NULL);
 }
+
+int kk_sarj_faz4_bayrak(void *ctx)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	int b = 0;
+
+	if (!s)
+		return 0;
+	if (READ_ONCE(s->d) == D_SARJ)
+		b |= 1;
+	if (atomic_read(&s->sigorta) || READ_ONCE(s->kapanista))
+		b |= 2;
+	if (READ_ONCE(s->otg_aktif))
+		b |= 4;
+	return b;
+}
+EXPORT_SYMBOL_GPL(kk_sarj_faz4_bayrak);

@@ -28,12 +28,19 @@ struct kk_sarj_arka {
 	/* G123: coul donanım sayacı (CL_OUT 0x2D8, CL_IN 0x2DC; saf okuma; ham 32 bit). Yoksa NULL; yalnız tanı için
 	 * (yuzde/kalan_mah ibat örneklerinin sayımıyla yapılır; sayaç cihazda doğrulanana kadar karşılaştırma amaçlı) */
 	int (*cc)(void *ctx, u32 *cl_out, u32 *cl_in);
+#if IS_ENABLED(CONFIG_KK_FAZ4)
+	/* G156-C: YALNIZ 0x60 (BUCK_REG0 [6:2] IIN) beyaz listeli yazma (kod 2/4/9/14) */
+	int (*iin_yaz)(void *ctx, u8 val);
+	/* G156-C: PMIC 0x06 b1 VBUS salt okuma (1=var, 0=yok) */
+	int (*vbus)(void *ctx, int *val);
+#endif
 };
 
 struct kk_sarj;
 
 struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a);
 void kk_sarj_durdur(struct kk_sarj *s);
+int kk_sarj_faz4_bayrak(void *ctx);
 
 #if IS_ENABLED(CONFIG_KK_SARJ_POLITIKA)
 /* Sigorta: reboot'tan hemen önce CHG_EN=0 dener; en çok zaman_ms bekler, sonra her koşulda döner. */
@@ -48,9 +55,12 @@ static inline void kk_sarj_sigorta(unsigned int zaman_ms) { }
 int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
 /* G123: coul CC sayacı salt okuma (0x2D8-0x2DF; 4.9 hisi_hi6xxx_coul.c:645-646 ile aynı adresler, yırtık okuma denetimli) */
 int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in);
+/* G156-C: PMIC 0x06 b1 VBUS salt okuma */
+int kk_sensor_vbus(int *vbus);
 #else
 static inline int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli) { return -ENODEV; }
 static inline int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in) { return -ENODEV; }
+static inline int kk_sensor_vbus(int *vbus) { return -ENODEV; }
 #endif
 
 #if IS_ENABLED(CONFIG_KK_SARJ_TEST)

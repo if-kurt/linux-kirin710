@@ -537,6 +537,9 @@ static void k7d_crtc_enable(struct drm_crtc *crtc, struct drm_atomic_state *st)
 	k7d_yaz(k, K7C_CRG, K7C_PERRSTDIS3, K7C_PRST_DSI0);
 	k7d_bekle_us(k, 1000);
 	k7c_panel_guc_ac(&io);
+	if (!crtc->state->adjusted_mode.crtc_clock)
+		drm_mode_set_crtcinfo(&crtc->state->adjusted_mode, 0);
+	drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
 	drm_crtc_vblank_on(crtc);
 }
 
@@ -773,6 +776,9 @@ static void k7d_devral(struct k7d *k)
 		dev_warn(k->dev, "kk: drm: devralma durumu kurulamadi\n");
 		return;
 	}
+	drm_mode_copy(&cs->adjusted_mode, &k7p_mod);
+	drm_mode_set_crtcinfo(&cs->adjusted_mode, 0);
+	drm_calc_timestamping_constants(&k->crtc, &cs->adjusted_mode);
 	cs->active = cs->enable = true;
 	cs->connector_mask = drm_connector_mask(conn);
 	cs->encoder_mask = drm_encoder_mask(&k->enc);

@@ -695,15 +695,20 @@ static int kk_satir(struct kk_sensor *k, char *b, size_t n)
 static void kk_iz(struct work_struct *w)
 {
 	struct kk_sensor *k = container_of(to_delayed_work(w), struct kk_sensor, iz);
-	char *b = kmalloc(1024, GFP_KERNEL);
+	static unsigned int tur_say;
 
 	kk_pil_oku(k);
 	kk_sigorta_pil(k);
-	if (b) {
-		kk_satir(k, b, 1024);
-		dev_info(k->dev, "kk: sensor: %s", b);
-		kfree(b);
+	/* G162: sigorta/okuma 30 sn'de bir surer; dev_info ilk 3 tur + 10 dk'da 1 (20 tur) */
+	if (tur_say < 3 || (tur_say % 20) == 0) {
+		char *b = kmalloc(1024, GFP_KERNEL);
+		if (b) {
+			kk_satir(k, b, 1024);
+			dev_info(k->dev, "kk: sensor: %s", b);
+			kfree(b);
+		}
 	}
+	tur_say++;
 	schedule_delayed_work(&k->iz, KK_PERIYOT);
 }
 

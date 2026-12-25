@@ -60,7 +60,7 @@ static unsigned int kk_oy_toplam, kk_uyusmaz_toplam, kk_en_uzun_us;
  * toplami verir), uyusmazlik (FARKLI) satiri en cok 30 sn'de 1. Cihazda 10 dk'da ~130 satir (journal yazma oranini
  * kaldiriyordu) -> en cok ~10 satir (acilis 64/kume haric). Cagrilar kk_kilit altinda serilesir (kilit gerekmez).
  */
-#define KK_LOG_ARALIK_SN	60
+#define KK_LOG_ARALIK_SN	600
 #define KK_LOG_UYUSMAZ_SN	30
 static unsigned long kk_son_log_j, kk_son_uyusmaz_j;
 static bool kk_log_var, kk_uyusmaz_var;
@@ -120,7 +120,7 @@ static void kk_oy_yaz(struct kk_kume *c, unsigned int khz, unsigned int eski_khz
 		c->n_uyusmaz++;
 		kk_uyusmaz_toplam++;
 	}
-	if (c->n_oy <= 64) {
+	if (c->n_oy <= 8) {
 		yaz_log = true;
 	} else if (alan != oy) {
 		if (!kk_uyusmaz_var || time_after(jiffies, kk_son_uyusmaz_j + KK_LOG_UYUSMAZ_SN * HZ)) {

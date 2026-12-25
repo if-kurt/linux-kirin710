@@ -144,11 +144,20 @@ static void kk_tur(struct kk_hi *h, const char *neden)
 	h->gecerli = true;
 	h->ardisik = 0;
 	h->son_ms = jiffies_to_msecs(jiffies);
-	b = kmalloc(768, GFP_KERNEL);
-	if (b) {
-		kk_satir(h, b, 768);
-		dev_info(&h->c->dev, "kk: hi6523: %s: %s", neden, b);
-		kfree(b);
+	{
+		static unsigned int per_say;
+		bool per = !strcmp(neden, "periyodik");
+		/* G162: periyodik okuma 30 sn'de bir surer; dev_info ilk 3 tur + 10 dk'da 1 */
+		if (!per || per_say < 3 || (per_say % 20) == 0) {
+			b = kmalloc(768, GFP_KERNEL);
+			if (b) {
+				kk_satir(h, b, 768);
+				dev_info(&h->c->dev, "kk: hi6523: %s: %s", neden, b);
+				kfree(b);
+			}
+		}
+		if (per)
+			per_say++;
 	}
 	mutex_unlock(&h->kilit);
 }

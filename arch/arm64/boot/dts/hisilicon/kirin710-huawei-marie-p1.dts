@@ -124,5 +124,13 @@
 			      <0x0 0xe896c87c 0x0 0x10>;
 			karakutu,uart = <&uart4>;
 		};
+
+		/* G160-A: IOMCU TAG_ACCEL istemcisi (acilis 0 okuma/yazma; yalniz sysfs SH0-SH6) */
+		iomcu-accel {
+			compatible = "karakutu,kirin710-iomcu-accel";
+			reg = <0x0 0xfff22000 0x0 0x1000>,
+			      <0x0 0x137bf000 0x0 0x1000>;
+			interrupts = <GIC_SPI 172 IRQ_TYPE_LEVEL_HIGH>;
+		};
 	};
 };

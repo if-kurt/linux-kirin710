@@ -1140,6 +1140,14 @@ config KK_FAZ4
 	  and stepping hi6523 0x60 IIN up to 2000 mA only on confirmed 5V DCP.
 	  No FCP/high-voltage negotiation.
 
+config KK_IOMCU_ACCEL
+	bool "Kara Kutu: Kirin 710 IOMCU TAG_ACCEL minimal client (default off)"
+	depends on OF
+	help
+	  Minimal AO-IPC (0xfff22000) client for Kirin 710 IOMCU TAG_ACCEL.
+	  Performs zero hardware reads or writes at boot; all SH0-SH6 steps
+	  are triggered explicitly via sysfs. No PMIC or iomcu_crgctrl writes.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

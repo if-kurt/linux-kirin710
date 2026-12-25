@@ -1,0 +1,755 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Kara Kutu G160-A: Kirin 710 IOMCU (Sensorhub) minimal ivmeolcer (TAG_ACCEL) istemcisi.
+ *
+ * Guvenlik kapilari (PLAN-ONAY-ISTEK SH0-SH6):
+ * - Acilista (probe) SIFIR donanim erisimi (ne ioremap, ne okuma, ne yazma, ne IRQ).
+ * - Yalniz sysfs "komut" uzerinden tek tek adimlarla calisir:
+ *     sh0       -> AO-IPC (0xfff22000) tek ofset + CONFIG_ON_DDR (0x137bf000) salt okuma
+ *     sh1       -> CONFIG_ON_DDR sifirlama + log_level=3 + timestamp_base + geri okuma
+ *     sh2       -> AO-IPC LOCK (+0xa00) yalniz kilitliyse 0x1acce551 + geri okuma
+ *     sh3       -> AO_MBX1 IRQ + AO_MBX0 STARTUP_IOM3_CMD (0x00070001) -> ST_MINSYSREADY (2 sn)
+ *     sh4       -> I2C bus 0 salt okuma: 0x68/0x00 (BMI160=0xd1) ve 0x6a/0x0f (LSM6DS3=0x6a)
+ *     sh5       -> CMD_SYS_DYNLOAD_REQ {0, 33|34} -> ST_MCUREADY (3 sn)
+ *     sh6_ac    -> TAG_ACCEL param + OPEN + INTERVAL 250 ms -> xyz sysfs
+ *     sh6_kapat -> TAG_ACCEL CLOSE
+ *     temizle   -> CLOSE (aciksa) + IRQ serbest + iounmap
+ * - PMIC yazmasi YOK; iomcu_crgctrl / sec_tzpc / p39 sensorhub dokunusu YOK;
+ *   IOMCU reset/yeniden baslatma YOK; diger sensorler hic acilmaz.
+ */
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/ktime.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
+#include <clocksource/arm_arch_timer.h>
+#include "kk-iomcu-accel-prot.h"
+
+/* HiIPCV230 AO-IPC (0xfff22000): ao-mailbox-0 TX (AP b1 -> IOMCU b0), ao-mailbox-1 RX (IOMCU b0 -> AP b1) */
+#define AO_MB_SRC(c)		(((c) << 6) + 0x00u)
+#define AO_MB_DSET(c)		(((c) << 6) + 0x04u)
+#define AO_MB_MODE(c)		(((c) << 6) + 0x10u)
+#define AO_MB_IMASK(c)		(((c) << 6) + 0x14u)
+#define AO_MB_ICLR(c)		(((c) << 6) + 0x18u)
+#define AO_MB_SEND(c)		(((c) << 6) + 0x1Cu)
+#define AO_MB_DATA(c, i)	(((c) << 6) + 0x20u + ((i) << 2))
+#define AO_MB_LOCK		0xA00u
+#define AO_MB_UNLOCK_KEY	0x1ACCE551u
+
+#define AO_MB_IDLE		BIT(4)
+#define AO_MB_DEST		BIT(6)
+#define AO_MB_ACK		BIT(7)
+#define AO_MB_AUTO_ACK		BIT(0)
+
+#define AO_MB_TX		0u	/* ao-mailbox-0 */
+#define AO_MB_RX		1u	/* ao-mailbox-1 */
+#define AO_BIT_IOMCU		0u
+#define AO_BIT_AP		1u
+#define AO_MB_CAP		8u
+
+/* 4.9 struct CONFIG_ON_DDR (contexthub_boot.h) minimal baslangic ofsetleri */
+struct kk_cfg_ddr {
+	u8 dump_config[44];
+	u32 log_mutex;
+	u16 log_idx;
+	u16 log_pp;
+	u32 log_buff;
+	u32 log_cnt;
+	u32 log_ddr_idx;
+	u32 log_last_idx;
+	u8 wrong_wakeup[104];
+	u32 log_level;
+	u32 gyro_off[3];
+	u8 modem_open;
+	u8 pad[7];
+	u64 rsv;
+	u64 ts_syscnt;
+	u64 ts_kernel_ns;
+	u64 iomcu_syscnt;
+	u64 iomcu_kernel_ns;
+	u32 iomcu_32k;
+};
+
+struct kk_sh {
+	struct device *dev;
+	phys_addr_t ipc_phys;
+	resource_size_t ipc_size;
+	phys_addr_t ddr_phys;
+	resource_size_t ddr_size;
+	int rx_irq;
+
+	void __iomem *ipc;
+	void __iomem *ddr;
+	int irq_bagli;
+	struct mutex kilit;
+	spinlock_t rx_kilit;
+
+	/* Adim durum bayraklari */
+	int sh0_ok, sh1_ok, sh2_ok, sh3_ok, sh4_ok, sh5_ok, sh6_acik;
+	u32 lock_ilk, mb0_mode_ilk, mb1_mode_ilk, mb0_src_ilk, mb1_src_ilk;
+	u32 ddr_ilk[4];
+
+	/* Tespit edilen ivmeolcer */
+	u8 cip_id_68, cip_id_6a;
+	int cip_tip;		/* 0=yok, 1=bmi160(0x68), 2=lsm6ds3(0x6a) */
+	u16 file_id;
+
+	/* IPC alim & esleme */
+	struct kk_sh_linker linker;
+	u8 partial_order;
+	u16 tranid;
+
+	struct completion minsys_c;
+	struct completion mcuready_c;
+	struct completion resp_c;
+	u8 resp_bekle_tag;
+	u8 resp_bekle_cmd;
+	u32 resp_errno;
+	u8 resp_veri[32];
+	u16 resp_len;
+	int minsys_geldi;
+	int mcuready_geldi;
+
+	/* Son RX + sayaclar + ivme verisi */
+	u32 rx_say, tx_say, acc_say, rx_hata;
+	u32 son_rx[AO_MB_CAP];
+	s32 acc_x, acc_y, acc_z;
+	u64 acc_ts_ns;
+	char son_sonuc[128];
+};
+
+static inline u32 ao_r(struct kk_sh *k, u32 off) { return readl(k->ipc + off); }
+static inline void ao_w(struct kk_sh *k, u32 v, u32 off) { writel(v, k->ipc + off); }
+
+static int ao_map_ac(struct kk_sh *k)
+{
+	if (!k->ipc) {
+		k->ipc = ioremap(k->ipc_phys, k->ipc_size);
+		if (!k->ipc)
+			return -ENOMEM;
+	}
+	if (!k->ddr) {
+		k->ddr = ioremap_wc(k->ddr_phys, k->ddr_size);
+		if (!k->ddr) {
+			iounmap(k->ipc);
+			k->ipc = NULL;
+			return -ENOMEM;
+		}
+	}
+	return 0;
+}
+
+static void ao_mb_birak(struct kk_sh *k)
+{
+	ao_w(k, ~0u, AO_MB_IMASK(AO_MB_TX));
+	ao_w(k, BIT(AO_BIT_AP), AO_MB_SRC(AO_MB_TX));
+}
+
+static void ao_mb_hazirla(struct kk_sh *k)
+{
+	int t;
+
+	if (ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_IDLE)
+		return;
+	if (!(ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_ACK)) {
+		for (t = 0; t < 200; t++) {
+			if (ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_ACK)
+				break;
+			usleep_range(500, 1000);
+		}
+	}
+	ao_mb_birak(k);
+}
+
+static int ao_mb_gonder_raw(struct kk_sh *k, const u32 *words, unsigned int nwords)
+{
+	unsigned int i;
+	int r;
+
+	if (!k->ipc || !words || nwords == 0 || nwords > AO_MB_CAP)
+		return -EINVAL;
+	if (ao_r(k, AO_MB_LOCK) != 0)
+		return -EACCES;
+
+	ao_mb_hazirla(k);
+	for (r = 0; r < 20; r++) {
+		if (ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_IDLE) {
+			ao_w(k, BIT(AO_BIT_AP), AO_MB_SRC(AO_MB_TX));
+			if (ao_r(k, AO_MB_SRC(AO_MB_TX)) & BIT(AO_BIT_AP))
+				break;
+		}
+		udelay(50);
+	}
+	if (r == 20)
+		return -EBUSY;
+
+	ao_w(k, ~0u, AO_MB_IMASK(AO_MB_TX));
+	ao_w(k, ao_r(k, AO_MB_IMASK(AO_MB_TX)) & ~BIT(AO_BIT_IOMCU), AO_MB_IMASK(AO_MB_TX));
+	ao_w(k, BIT(AO_BIT_IOMCU), AO_MB_DSET(AO_MB_TX));
+	ao_w(k, AO_MB_AUTO_ACK, AO_MB_MODE(AO_MB_TX));
+	for (i = 0; i < AO_MB_CAP; i++)
+		ao_w(k, (i < nwords) ? words[i] : 0u, AO_MB_DATA(AO_MB_TX, i));
+	ao_w(k, BIT(AO_BIT_AP), AO_MB_SEND(AO_MB_TX));
+	k->tx_say++;
+
+	/* AUTO_ACK bekle (<= 20 ms) */
+	for (r = 0; r < 40; r++) {
+		u32 m = ao_r(k, AO_MB_MODE(AO_MB_TX));
+		if (m & (AO_MB_ACK | AO_MB_IDLE))
+			break;
+		usleep_range(200, 500);
+	}
+	ao_mb_birak(k);
+	return 0;
+}
+
+static int ao_chunk_tx(const u8 *chunk, unsigned int len, void *ctx)
+{
+	struct kk_sh *k = ctx;
+	u32 w[AO_MB_CAP];
+	unsigned int nw = (len + 3u) / 4u;
+
+	if (nw > AO_MB_CAP)
+		return -EINVAL;
+	memset(w, 0, sizeof(w));
+	memcpy(w, chunk, len);
+	return ao_mb_gonder_raw(k, w, nw);
+}
+
+static void sh_paket_isle(struct kk_sh *k, const struct kk_sh_pkt_hdr *hd)
+{
+	if (hd->tag == KK_SH_TAG_SYS && hd->cmd == KK_SH_CMD_SYS_STAT_REQ &&
+	    hd->length >= 2u) {
+		const struct kk_sh_sys_stat *st = (const struct kk_sh_sys_stat *)hd;
+
+		dev_info(k->dev, "kk: iomcu: SYS_STATUS status=%u ver=%u\n",
+			 st->status, st->version);
+		if (st->status == KK_SH_ST_MINSYSREADY) {
+			k->minsys_geldi = 1;
+			complete(&k->minsys_c);
+		} else if (st->status == KK_SH_ST_MCUREADY) {
+			k->mcuready_geldi = 1;
+			complete(&k->mcuready_c);
+		}
+		return;
+	}
+	if (hd->tag == KK_SH_TAG_ACCEL && hd->cmd == KK_SH_CMD_DATA_REQ) {
+		s32 x = 0, y = 0, z = 0;
+
+		if (kk_sh_accel_veri_coz(hd, &x, &y, &z)) {
+			k->acc_x = x;
+			k->acc_y = y;
+			k->acc_z = z;
+			k->acc_ts_ns = ktime_get_boottime_ns();
+			k->acc_say++;
+		}
+		return;
+	}
+	if (k->resp_bekle_tag && hd->tag == k->resp_bekle_tag &&
+	    hd->cmd == k->resp_bekle_cmd) {
+		const struct kk_sh_pkt_resp *rp = (const struct kk_sh_pkt_resp *)hd;
+
+		k->resp_errno = (hd->length >= 4u) ? rp->err_no : 0u;
+		if (hd->length > 4u) {
+			u16 dl = hd->length - 4u;
+			if (dl > sizeof(k->resp_veri))
+				dl = sizeof(k->resp_veri);
+			memcpy(k->resp_veri, ((const u8 *)hd) + sizeof(*rp), dl);
+			k->resp_len = dl;
+		} else {
+			k->resp_len = 0;
+		}
+		k->resp_bekle_tag = 0;
+		complete(&k->resp_c);
+	}
+}
+
+static irqreturn_t ao_mb_rx_irq(int irq, void *p)
+{
+	struct kk_sh *k = p;
+	u32 m[AO_MB_CAP], imask, todo, st;
+	const struct kk_sh_pkt_hdr *hd;
+	unsigned long fl;
+	unsigned int i;
+
+	if (!k->ipc || !(ao_r(k, AO_MB_MODE(AO_MB_RX)) & AO_MB_DEST))
+		return IRQ_NONE;
+
+	for (i = 0; i < AO_MB_CAP; i++)
+		m[i] = ao_r(k, AO_MB_DATA(AO_MB_RX, i));
+	for (i = 0; i < AO_MB_CAP; i++)
+		ao_w(k, 0u, AO_MB_DATA(AO_MB_RX, i));
+
+	imask = ao_r(k, AO_MB_IMASK(AO_MB_RX));
+	todo = BIT(AO_BIT_AP) & ~imask;
+	if (!todo)
+		todo = BIT(AO_BIT_AP);
+	ao_w(k, todo, AO_MB_ICLR(AO_MB_RX));
+	st = ao_r(k, AO_MB_MODE(AO_MB_RX));
+	if ((st & AO_MB_DEST) && !(st & AO_MB_AUTO_ACK))
+		ao_w(k, todo, AO_MB_SEND(AO_MB_RX));
+
+	spin_lock_irqsave(&k->rx_kilit, fl);
+	memcpy(k->son_rx, m, sizeof(m));
+	k->rx_say++;
+	hd = kk_sh_birles(&k->linker, (const u8 *)m, sizeof(m));
+	if (hd)
+		sh_paket_isle(k, hd);
+	k->rx_hata = k->linker.err_cnt;
+	spin_unlock_irqrestore(&k->rx_kilit, fl);
+	return IRQ_HANDLED;
+}
+
+static int sh_i2c_yokla(struct kk_sh *k, u8 addr, u8 reg_off, u8 *out_val)
+{
+	struct kk_sh_i2c_req req;
+	unsigned int len, fl;
+	unsigned long flags;
+	int r;
+
+	spin_lock_irqsave(&k->rx_kilit, flags);
+	reinit_completion(&k->resp_c);
+	k->resp_bekle_tag = KK_SH_TAG_I2C;
+	k->resp_bekle_cmd = KK_SH_CMD_I2C_TRANS_RSP;
+	k->resp_errno = 0xFFFFFFFFu;
+	k->resp_len = 0;
+	spin_unlock_irqrestore(&k->rx_kilit, flags);
+
+	len = kk_sh_i2c_oku_paket(&req, ++k->tranid, 0u, addr, reg_off);
+	r = kk_sh_parcala_gonder(&req, len, &k->partial_order, ao_chunk_tx, k);
+	if (r)
+		return r;
+	if (!wait_for_completion_timeout(&k->resp_c, msecs_to_jiffies(1500))) {
+		spin_lock_irqsave(&k->rx_kilit, flags);
+		k->resp_bekle_tag = 0;
+		spin_unlock_irqrestore(&k->rx_kilit, flags);
+		return -ETIMEDOUT;
+	}
+	if (k->resp_errno != 0 || k->resp_len < 1u)
+		return -EIO;
+	*out_val = k->resp_veri[0];
+	(void)fl;
+	return 0;
+}
+
+/* --- SH0..SH6 adim uygulayicilari --- */
+static int adim_sh0(struct kk_sh *k)
+{
+	int i, r = ao_map_ac(k);
+
+	if (r)
+		return r;
+	k->lock_ilk = ao_r(k, AO_MB_LOCK);
+	k->mb0_src_ilk = ao_r(k, AO_MB_SRC(AO_MB_TX));
+	k->mb0_mode_ilk = ao_r(k, AO_MB_MODE(AO_MB_TX));
+	k->mb1_src_ilk = ao_r(k, AO_MB_SRC(AO_MB_RX));
+	k->mb1_mode_ilk = ao_r(k, AO_MB_MODE(AO_MB_RX));
+	for (i = 0; i < 4; i++)
+		k->ddr_ilk[i] = readl(k->ddr + i * 4);
+	k->sh0_ok = 1;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc),
+		 "SH0_OK lock=0x%x mb0=0x%x/%x mb1=0x%x/%x ddr=%08x/%08x",
+		 k->lock_ilk, k->mb0_src_ilk, k->mb0_mode_ilk,
+		 k->mb1_src_ilk, k->mb1_mode_ilk, k->ddr_ilk[0], k->ddr_ilk[1]);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh1(struct kk_sh *k)
+{
+	struct kk_cfg_ddr cfg;
+	u32 rb_lvl;
+
+	if (!k->sh0_ok || !k->ddr)
+		return -EPERM;
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.log_level = 3u;
+	cfg.ts_syscnt = arch_timer_read_counter();
+	cfg.ts_kernel_ns = ktime_get_boottime_ns();
+	memcpy_toio(k->ddr, &cfg, sizeof(cfg));
+	wmb();
+	rb_lvl = readl(k->ddr + offsetof(struct kk_cfg_ddr, log_level));
+	if (rb_lvl != 3u) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH1_HATA rb_lvl=%u", rb_lvl);
+		return -EIO;
+	}
+	k->sh1_ok = 1;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH1_OK log_level=%u syscnt=%llu",
+		 rb_lvl, (unsigned long long)cfg.ts_syscnt);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh2(struct kk_sh *k)
+{
+	u32 v;
+
+	if (!k->sh1_ok || !k->ipc)
+		return -EPERM;
+	v = ao_r(k, AO_MB_LOCK);
+	if (v != 0) {
+		ao_w(k, AO_MB_UNLOCK_KEY, AO_MB_LOCK);
+		udelay(10);
+		v = ao_r(k, AO_MB_LOCK);
+	}
+	if (v != 0) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH2_HATA lock=0x%x", v);
+		return -EIO;
+	}
+	k->sh2_ok = 1;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH2_OK lock=0x%x", v);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh3(struct kk_sh *k)
+{
+	u32 cmd = KK_SH_STARTUP_CMD;
+	int r;
+
+	if (!k->sh2_ok || !k->ipc)
+		return -EPERM;
+	if (!k->irq_bagli) {
+		kk_sh_linker_sifirla(&k->linker);
+		/* RX kanalinin (ao-mailbox-1) AP kesme maskesini ac */
+		ao_w(k, ao_r(k, AO_MB_IMASK(AO_MB_RX)) & ~BIT(AO_BIT_AP), AO_MB_IMASK(AO_MB_RX));
+		r = request_irq(k->rx_irq, ao_mb_rx_irq, IRQF_NO_SUSPEND, "kk-iomcu-rx", k);
+		if (r) {
+			snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH3_IRQ_HATA %d", r);
+			return r;
+		}
+		k->irq_bagli = 1;
+	}
+	reinit_completion(&k->minsys_c);
+	k->minsys_geldi = 0;
+	r = ao_mb_gonder_raw(k, &cmd, 1u);
+	if (r) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH3_TX_HATA %d", r);
+		return r;
+	}
+	if (!wait_for_completion_timeout(&k->minsys_c, msecs_to_jiffies(2000))) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc),
+			 "SH3_ZAMAN_ASIMI rx=%u son=%08x/%08x mb0=0x%x mb1=0x%x",
+			 k->rx_say, k->son_rx[0], k->son_rx[1],
+			 ao_r(k, AO_MB_MODE(AO_MB_TX)), ao_r(k, AO_MB_MODE(AO_MB_RX)));
+		dev_warn(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+		return -ETIMEDOUT;
+	}
+	k->sh3_ok = 1;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH3_OK ST_MINSYSREADY rx=%u", k->rx_say);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh4(struct kk_sh *k)
+{
+	u8 v68 = 0, v6a = 0;
+	int r68, r6a;
+
+	if (!k->sh3_ok)
+		return -EPERM;
+	r68 = sh_i2c_yokla(k, 0x68u, 0x00u, &v68);
+	r6a = sh_i2c_yokla(k, 0x6au, 0x0fu, &v6a);
+	k->cip_id_68 = (r68 == 0) ? v68 : 0u;
+	k->cip_id_6a = (r6a == 0) ? v6a : 0u;
+	if (r68 == 0 && v68 == 0xd1u) {
+		k->cip_tip = 1;
+		k->file_id = KK_SH_FILE_BMI160_ACC;
+		k->sh4_ok = 1;
+	} else if (r6a == 0 && v6a == 0x6au) {
+		k->cip_tip = 2;
+		k->file_id = KK_SH_FILE_LSM6DS3_ACC;
+		k->sh4_ok = 1;
+	} else {
+		k->cip_tip = 0;
+		k->sh4_ok = 0;
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc),
+			 "SH4_YOK r68=%d(0x%02x) r6a=%d(0x%02x) (LDO24 ayri onay ister)",
+			 r68, v68, r6a, v6a);
+		dev_warn(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+		return -ENODEV;
+	}
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH4_OK cip=%s file_id=%u r68=%d(0x%02x) r6a=%d(0x%02x)",
+		 k->cip_tip == 1 ? "bmi160" : "lsm6ds3", k->file_id, r68, v68, r6a, v6a);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh5(struct kk_sh *k)
+{
+	struct kk_sh_dynload_req req;
+	unsigned int len;
+	unsigned long flags;
+	int r;
+
+	if (!k->sh4_ok || !k->file_id)
+		return -EPERM;
+	spin_lock_irqsave(&k->rx_kilit, flags);
+	reinit_completion(&k->resp_c);
+	reinit_completion(&k->mcuready_c);
+	k->mcuready_geldi = 0;
+	k->resp_bekle_tag = KK_SH_TAG_SYS;
+	k->resp_bekle_cmd = KK_SH_CMD_SYS_DYNL_RSP;
+	k->resp_errno = 0xFFFFFFFFu;
+	spin_unlock_irqrestore(&k->rx_kilit, flags);
+
+	len = kk_sh_dynload_paket(&req, ++k->tranid, k->file_id);
+	r = kk_sh_parcala_gonder(&req, len, &k->partial_order, ao_chunk_tx, k);
+	if (r)
+		return r;
+	if (!wait_for_completion_timeout(&k->resp_c, msecs_to_jiffies(2000))) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH5_DYNL_ZAMAN_ASIMI");
+		return -ETIMEDOUT;
+	}
+	if (k->resp_errno != 0) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH5_DYNL_ERR %u", k->resp_errno);
+		return -EIO;
+	}
+	if (!wait_for_completion_timeout(&k->mcuready_c, msecs_to_jiffies(3000))) {
+		snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH5_MCUREADY_ZAMAN_ASIMI");
+		return -ETIMEDOUT;
+	}
+	k->sh5_ok = 1;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH5_OK ST_MCUREADY file_id=%u", k->file_id);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh6_ac(struct kk_sh *k)
+{
+	struct {
+		struct kk_sh_pkt_hdr hd;
+		u32 subcmd;
+		struct kk_sh_acc_cfg cfg;
+	} __attribute__((packed)) cpkt;
+	struct kk_sh_pkt_hdr opkt;
+	struct kk_sh_interval_req ipkt;
+	int r;
+
+	if (!k->sh5_ok)
+		return -EPERM;
+
+	/* 1) DT eksen haritasi (SUB_CMD_SET_PARAMET_REQ) */
+	memset(&cpkt, 0, sizeof(cpkt));
+	cpkt.hd.tag = KK_SH_TAG_ACCEL;
+	cpkt.hd.cmd = KK_SH_CMD_CONFIG_REQ;
+	cpkt.hd.resp = 0u;
+	cpkt.hd.tranid = ++k->tranid;
+	cpkt.hd.length = (u16)(sizeof(cpkt.subcmd) + sizeof(cpkt.cfg));
+	cpkt.subcmd = KK_SH_SUBCMD_SET_PARAM;
+	cpkt.cfg.bus_type = KK_SH_TAG_I2C;
+	cpkt.cfg.bus_num = 0u;
+	cpkt.cfg.used_int_pin = 1u;
+	cpkt.cfg.poll_interval = 10u;
+	cpkt.cfg.x_cal_thr = 0xfau;
+	cpkt.cfg.y_cal_thr = 0xfau;
+	cpkt.cfg.z_cal_thr = 0x140u;
+	if (k->cip_tip == 1) { /* BMI160 */
+		cpkt.cfg.i2c_addr = 0x68u;
+		cpkt.cfg.axis_map_x = 1; cpkt.cfg.axis_map_y = 0; cpkt.cfg.axis_map_z = 2;
+		cpkt.cfg.negate_x = 1; cpkt.cfg.negate_y = 1; cpkt.cfg.negate_z = 1;
+	} else { /* LSM6DS3-C */
+		cpkt.cfg.i2c_addr = 0x6au;
+		cpkt.cfg.axis_map_x = 0; cpkt.cfg.axis_map_y = 1; cpkt.cfg.axis_map_z = 2;
+		cpkt.cfg.negate_x = 0; cpkt.cfg.negate_y = 1; cpkt.cfg.negate_z = 1;
+		cpkt.cfg.device_type = 1u;
+	}
+	r = kk_sh_parcala_gonder(&cpkt, sizeof(cpkt), &k->partial_order, ao_chunk_tx, k);
+	if (r)
+		return r;
+	msleep(20);
+
+	/* 2) TAG_ACCEL OPEN */
+	memset(&opkt, 0, sizeof(opkt));
+	opkt.tag = KK_SH_TAG_ACCEL;
+	opkt.cmd = KK_SH_CMD_OPEN_REQ;
+	opkt.tranid = ++k->tranid;
+	r = kk_sh_parcala_gonder(&opkt, sizeof(opkt), &k->partial_order, ao_chunk_tx, k);
+	if (r)
+		return r;
+	msleep(20);
+
+	/* 3) TAG_ACCEL INTERVAL 250 ms (4 Hz) */
+	memset(&ipkt, 0, sizeof(ipkt));
+	ipkt.hd.tag = KK_SH_TAG_ACCEL;
+	ipkt.hd.cmd = KK_SH_CMD_INTERVAL_REQ;
+	ipkt.hd.tranid = ++k->tranid;
+	ipkt.hd.length = (u16)(sizeof(ipkt) - sizeof(ipkt.hd));
+	ipkt.period = 250u;
+	ipkt.batch_count = 1u;
+	ipkt.mode = 0u; /* AUTO_MODE */
+	r = kk_sh_parcala_gonder(&ipkt, sizeof(ipkt), &k->partial_order, ao_chunk_tx, k);
+	if (r)
+		return r;
+
+	k->sh6_acik = 1;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH6_ACIK period=250ms");
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return 0;
+}
+
+static int adim_sh6_kapat(struct kk_sh *k)
+{
+	struct kk_sh_pkt_hdr cpkt;
+	int r = 0;
+
+	if (k->sh6_acik && k->ipc) {
+		memset(&cpkt, 0, sizeof(cpkt));
+		cpkt.tag = KK_SH_TAG_ACCEL;
+		cpkt.cmd = KK_SH_CMD_CLOSE_REQ;
+		cpkt.tranid = ++k->tranid;
+		r = kk_sh_parcala_gonder(&cpkt, sizeof(cpkt), &k->partial_order, ao_chunk_tx, k);
+	}
+	k->sh6_acik = 0;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "SH6_KAPALI r=%d", r);
+	dev_info(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+	return r;
+}
+
+static void adim_temizle(struct kk_sh *k)
+{
+	if (k->sh6_acik)
+		adim_sh6_kapat(k);
+	if (k->irq_bagli) {
+		if (k->ipc)
+			ao_w(k, ~0u, AO_MB_IMASK(AO_MB_RX));
+		free_irq(k->rx_irq, k);
+		k->irq_bagli = 0;
+	}
+	if (k->ddr) { iounmap(k->ddr); k->ddr = NULL; }
+	if (k->ipc) { iounmap(k->ipc); k->ipc = NULL; }
+	k->sh0_ok = k->sh1_ok = k->sh2_ok = k->sh3_ok = k->sh4_ok = k->sh5_ok = 0;
+	snprintf(k->son_sonuc, sizeof(k->son_sonuc), "TEMIZLENDI");
+}
+
+static ssize_t komut_store(struct device *dev, struct device_attribute *a,
+			   const char *buf, size_t count)
+{
+	struct kk_sh *k = dev_get_drvdata(dev);
+	int r = -EINVAL;
+
+	mutex_lock(&k->kilit);
+	if (sysfs_streq(buf, "sh0")) r = adim_sh0(k);
+	else if (sysfs_streq(buf, "sh1")) r = adim_sh1(k);
+	else if (sysfs_streq(buf, "sh2")) r = adim_sh2(k);
+	else if (sysfs_streq(buf, "sh3")) r = adim_sh3(k);
+	else if (sysfs_streq(buf, "sh4")) r = adim_sh4(k);
+	else if (sysfs_streq(buf, "sh5")) r = adim_sh5(k);
+	else if (sysfs_streq(buf, "sh6_ac")) r = adim_sh6_ac(k);
+	else if (sysfs_streq(buf, "sh6_kapat")) r = adim_sh6_kapat(k);
+	else if (sysfs_streq(buf, "temizle")) { adim_temizle(k); r = 0; }
+	mutex_unlock(&k->kilit);
+	return r ? r : (ssize_t)count;
+}
+static DEVICE_ATTR_WO(komut);
+
+static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct kk_sh *k = dev_get_drvdata(dev);
+	ssize_t n;
+
+	mutex_lock(&k->kilit);
+	n = sysfs_emit(buf,
+		       "sh=%d%d%d%d%d%d acik=%d cip=%d(id=%u) tx=%u rx=%u acc=%u hata=%u son=\"%s\"\n",
+		       k->sh0_ok, k->sh1_ok, k->sh2_ok, k->sh3_ok, k->sh4_ok, k->sh5_ok,
+		       k->sh6_acik, k->cip_tip, k->file_id,
+		       k->tx_say, k->rx_say, k->acc_say, k->rx_hata,
+		       k->son_sonuc[0] ? k->son_sonuc : "HAZIR_KAPALI");
+	mutex_unlock(&k->kilit);
+	return n;
+}
+static DEVICE_ATTR_RO(durum);
+
+static ssize_t xyz_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct kk_sh *k = dev_get_drvdata(dev);
+	unsigned long fl;
+	s32 x, y, z;
+	u32 say;
+	u64 ts;
+
+	spin_lock_irqsave(&k->rx_kilit, fl);
+	x = k->acc_x; y = k->acc_y; z = k->acc_z;
+	say = k->acc_say; ts = k->acc_ts_ns;
+	spin_unlock_irqrestore(&k->rx_kilit, fl);
+	return sysfs_emit(buf, "%d %d %d %u %llu\n", x, y, z, say, (unsigned long long)ts);
+}
+static DEVICE_ATTR_RO(xyz);
+
+static struct attribute *kk_sh_attrs[] = {
+	&dev_attr_komut.attr,
+	&dev_attr_durum.attr,
+	&dev_attr_xyz.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(kk_sh);
+
+static int kk_sh_probe(struct platform_device *pdev)
+{
+	struct kk_sh *k;
+	struct resource *r_ipc, *r_ddr;
+
+	r_ipc = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	r_ddr = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	if (!r_ipc || !r_ddr)
+		return -EINVAL;
+	k = devm_kzalloc(&pdev->dev, sizeof(*k), GFP_KERNEL);
+	if (!k)
+		return -ENOMEM;
+	k->dev = &pdev->dev;
+	k->ipc_phys = r_ipc->start;
+	k->ipc_size = resource_size(r_ipc);
+	k->ddr_phys = r_ddr->start;
+	k->ddr_size = resource_size(r_ddr);
+	k->rx_irq = platform_get_irq(pdev, 0);
+	if (k->rx_irq < 0)
+		return k->rx_irq;
+	mutex_init(&k->kilit);
+	spin_lock_init(&k->rx_kilit);
+	init_completion(&k->minsys_c);
+	init_completion(&k->mcuready_c);
+	init_completion(&k->resp_c);
+	kk_sh_linker_sifirla(&k->linker);
+	platform_set_drvdata(pdev, k);
+
+	/* ACILISTA SIFIR DONANIM ERISIMI! Yalniz sysfs hazir. */
+	dev_info(k->dev, "kk: iomcu: hazir (varsayilan KAPALI, 0 okuma/yazma; ipc=0x%llx ddr=0x%llx irq=%d)\n",
+		 (unsigned long long)k->ipc_phys, (unsigned long long)k->ddr_phys, k->rx_irq);
+	return 0;
+}
+
+static void kk_sh_remove(struct platform_device *pdev)
+{
+	struct kk_sh *k = platform_get_drvdata(pdev);
+
+	mutex_lock(&k->kilit);
+	adim_temizle(k);
+	mutex_unlock(&k->kilit);
+}
+
+static const struct of_device_id kk_sh_of[] = {
+	{ .compatible = "karakutu,kirin710-iomcu-accel" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, kk_sh_of);
+
+static struct platform_driver kk_sh_drv = {
+	.probe = kk_sh_probe,
+	.remove = kk_sh_remove,
+	.driver = {
+		.name = "kk-iomcu-accel",
+		.of_match_table = kk_sh_of,
+		.dev_groups = kk_sh_groups,
+	},
+};
+module_platform_driver(kk_sh_drv);
+
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Kara Kutu Kirin 710 IOMCU TAG_ACCEL (default off)");

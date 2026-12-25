@@ -119,6 +119,8 @@ struct kk_sh {
 
 	/* Son RX + sayaclar + ivme verisi */
 	u32 rx_say, tx_say, acc_say, rx_hata;
+	u32 son_tx_mode_ilk, son_tx_mode_son, son_tx_ack_ms;
+	int son_tx_ack_ok;
 	u32 son_rx[AO_MB_CAP];
 	s32 acc_x, acc_y, acc_z;
 	u64 acc_ts_ns;
@@ -150,19 +152,21 @@ static void ao_mb_birak(struct kk_sh *k)
 {
 	ao_w(k, ~0u, AO_MB_IMASK(AO_MB_TX));
 	ao_w(k, BIT(AO_BIT_AP), AO_MB_SRC(AO_MB_TX));
+	wmb();
 }
 
 static void ao_mb_hazirla(struct kk_sh *k)
 {
-	int t;
+	u64 bas_ns;
 
 	if (ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_IDLE)
 		return;
 	if (!(ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_ACK)) {
-		for (t = 0; t < 200; t++) {
-			if (ao_r(k, AO_MB_MODE(AO_MB_TX)) & AO_MB_ACK)
+		bas_ns = ktime_get_boottime_ns();
+		while ((ktime_get_boottime_ns() - bas_ns) < 2000ULL * NSEC_PER_MSEC) {
+			if (ao_r(k, AO_MB_MODE(AO_MB_TX)) & (AO_MB_ACK | AO_MB_IDLE))
 				break;
-			usleep_range(500, 1000);
+			usleep_range(1500, 2500);
 		}
 	}
 	ao_mb_birak(k);
@@ -172,6 +176,8 @@ static int ao_mb_gonder_raw(struct kk_sh *k, const u32 *words, unsigned int nwor
 {
 	unsigned int i;
 	int r;
+	u64 bas_ns;
+	u32 m0, m;
 
 	if (!k->ipc || !words || nwords == 0 || nwords > AO_MB_CAP)
 		return -EINVAL;
@@ -199,13 +205,29 @@ static int ao_mb_gonder_raw(struct kk_sh *k, const u32 *words, unsigned int nwor
 	ao_w(k, BIT(AO_BIT_AP), AO_MB_SEND(AO_MB_TX));
 	k->tx_say++;
 
-	/* AUTO_ACK bekle (<= 20 ms) */
-	for (r = 0; r < 40; r++) {
-		u32 m = ao_r(k, AO_MB_MODE(AO_MB_TX));
-		if (m & (AO_MB_ACK | AO_MB_IDLE))
+	/*
+	 * G161 SH3-a: 4.9 hisi_mdev_ensure_channel (ao-mailbox-0 timeout=0x7d0=2000 ms)
+	 * gibi kanali erken birakma; IOMCU AUTO_ACK (0x80) ya da IDLE (0x10) gelene kadar
+	 * en cok 2000 ms tut, MODE gecisini logla, ancak sonunda ao_mb_birak() cagir.
+	 */
+	bas_ns = ktime_get_boottime_ns();
+	m0 = ao_r(k, AO_MB_MODE(AO_MB_TX));
+	m = m0;
+	k->son_tx_ack_ok = 0;
+	while ((ktime_get_boottime_ns() - bas_ns) < 2000ULL * NSEC_PER_MSEC) {
+		m = ao_r(k, AO_MB_MODE(AO_MB_TX));
+		if (m & (AO_MB_ACK | AO_MB_IDLE)) {
+			k->son_tx_ack_ok = 1;
 			break;
-		usleep_range(200, 500);
+		}
+		usleep_range(1000, 2000);
 	}
+	k->son_tx_mode_ilk = m0;
+	k->son_tx_mode_son = m;
+	k->son_tx_ack_ms = (u32)((ktime_get_boottime_ns() - bas_ns) / NSEC_PER_MSEC);
+	dev_info(k->dev, "kk: iomcu: tx#%u ack_ok=%d ms=%u mode=0x%x->0x%x src=0x%x\n",
+		 k->tx_say, k->son_tx_ack_ok, k->son_tx_ack_ms,
+		 k->son_tx_mode_ilk, k->son_tx_mode_son, ao_r(k, AO_MB_SRC(AO_MB_TX)));
 	ao_mb_birak(k);
 	return 0;
 }
@@ -436,9 +458,10 @@ static int adim_sh3(struct kk_sh *k)
 	}
 	if (!wait_for_completion_timeout(&k->minsys_c, msecs_to_jiffies(2000))) {
 		snprintf(k->son_sonuc, sizeof(k->son_sonuc),
-			 "SH3_ZAMAN_ASIMI rx=%u son=%08x/%08x mb0=0x%x mb1=0x%x",
-			 k->rx_say, k->son_rx[0], k->son_rx[1],
-			 ao_r(k, AO_MB_MODE(AO_MB_TX)), ao_r(k, AO_MB_MODE(AO_MB_RX)));
+			 "SH3_ZAMAN_ASIMI rx=%u ack=%d/%ums m=%x->%x mb1=0x%x",
+			 k->rx_say, k->son_tx_ack_ok, k->son_tx_ack_ms,
+			 k->son_tx_mode_ilk, k->son_tx_mode_son,
+			 ao_r(k, AO_MB_MODE(AO_MB_RX)));
 		dev_warn(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
 		return -ETIMEDOUT;
 	}
@@ -657,10 +680,11 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 
 	mutex_lock(&k->kilit);
 	n = sysfs_emit(buf,
-		       "sh=%d%d%d%d%d%d acik=%d cip=%d(id=%u) tx=%u rx=%u acc=%u hata=%u son=\"%s\"\n",
+		       "sh=%d%d%d%d%d%d acik=%d cip=%d(id=%u) tx=%u rx=%u acc=%u hata=%u ack=%d(%ums,%x->%x) son=\"%s\"\n",
 		       k->sh0_ok, k->sh1_ok, k->sh2_ok, k->sh3_ok, k->sh4_ok, k->sh5_ok,
 		       k->sh6_acik, k->cip_tip, k->file_id,
 		       k->tx_say, k->rx_say, k->acc_say, k->rx_hata,
+		       k->son_tx_ack_ok, k->son_tx_ack_ms, k->son_tx_mode_ilk, k->son_tx_mode_son,
 		       k->son_sonuc[0] ? k->son_sonuc : "HAZIR_KAPALI");
 	mutex_unlock(&k->kilit);
 	return n;

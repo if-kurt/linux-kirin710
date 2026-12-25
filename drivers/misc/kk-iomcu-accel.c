@@ -54,28 +54,32 @@
 #define AO_BIT_AP		1u
 #define AO_MB_CAP		8u
 
-/* 4.9 struct CONFIG_ON_DDR (contexthub_boot.h) minimal baslangic ofsetleri */
+/* 4.9 struct CONFIG_ON_DDR (contexthub_boot.h:155-199) birebir AArch64 duzeni */
 struct kk_cfg_ddr {
-	u8 dump_config[44];
-	u32 log_mutex;
+	u8 dump_config[96];	/* dump_config_t: 32 B baslik + 16*4 B elements = 96 B (0x00..0x5F) */
+	u32 log_mutex;		/* log_buff_t: 24 B (0x60..0x77) */
 	u16 log_idx;
 	u16 log_pp;
 	u32 log_buff;
 	u32 log_cnt;
 	u32 log_ddr_idx;
 	u32 log_last_idx;
-	u8 wrong_wakeup[104];
-	u32 log_level;
-	u32 gyro_off[3];
-	u8 modem_open;
-	u8 pad[7];
-	u64 rsv;
-	u64 ts_syscnt;
-	u64 ts_kernel_ns;
-	u64 iomcu_syscnt;
-	u64 iomcu_kernel_ns;
-	u32 iomcu_32k;
+	u8 wrong_wakeup[104];	/* wrong_wakeup_msg_t: 104 B (0x78..0xDF) */
+	u32 log_level;		/* 0xE0 */
+	u32 gyro_off[3];	/* 0xE4..0xEF */
+	u8 modem_open;		/* 0xF0 */
+	u8 pad[7];		/* 0xF1..0xF7 */
+	u64 rsv;		/* 0xF8..0xFF */
+	u64 ts_syscnt;		/* 0x100 */
+	u64 ts_kernel_ns;	/* 0x108 */
+	u64 iomcu_syscnt;	/* 0x110 */
+	u64 iomcu_kernel_ns;	/* 0x118 */
+	u32 iomcu_32k;		/* 0x120 */
 };
+
+#define KK_DDR_LOG_PHYS		0x13700000UL
+#define KK_DDR_LOG_SIZE		0x1000u
+#define AO_IPC_CPU1_IRST	0x80Cu
 
 struct kk_sh {
 	struct device *dev;
@@ -389,6 +393,8 @@ static int adim_sh1(struct kk_sh *k)
 	struct kk_cfg_ddr cfg;
 	u32 rb_lvl;
 
+	BUILD_BUG_ON(offsetof(struct kk_cfg_ddr, log_level) != 0xE0);
+	BUILD_BUG_ON(offsetof(struct kk_cfg_ddr, ts_syscnt) != 0x100);
 	if (!k->sh0_ok || !k->ddr)
 		return -EPERM;
 	memset(&cfg, 0, sizeof(cfg));
@@ -457,12 +463,35 @@ static int adim_sh3(struct kk_sh *k)
 		return r;
 	}
 	if (!wait_for_completion_timeout(&k->minsys_c, msecs_to_jiffies(2000))) {
+		void __iomem *lb;
+		char oz[160];
+		unsigned int oi = 0, bi;
+		u32 m0 = ao_r(k, AO_MB_MODE(0)), m1 = ao_r(k, AO_MB_MODE(1));
+		u32 m2 = ao_r(k, AO_MB_MODE(2)), m3 = ao_r(k, AO_MB_MODE(3));
+		u32 m4 = ao_r(k, AO_MB_MODE(4)), m5 = ao_r(k, AO_MB_MODE(5));
+		u32 irst = ao_r(k, AO_IPC_CPU1_IRST);
+
 		snprintf(k->son_sonuc, sizeof(k->son_sonuc),
 			 "SH3_ZAMAN_ASIMI rx=%u ack=%d/%ums m=%x->%x mb1=0x%x",
 			 k->rx_say, k->son_tx_ack_ok, k->son_tx_ack_ms,
-			 k->son_tx_mode_ilk, k->son_tx_mode_son,
-			 ao_r(k, AO_MB_MODE(AO_MB_RX)));
+			 k->son_tx_mode_ilk, k->son_tx_mode_son, m1);
 		dev_warn(k->dev, "kk: iomcu: %s\n", k->son_sonuc);
+		dev_info(k->dev, "kk: iomcu: teshis ao_mb mode 0..5=%x/%x/%x/%x/%x/%x cpu1_irst=0x%x\n",
+			 m0, m1, m2, m3, m4, m5, irst);
+		/* SH3-b2: DDR_LOG_BUFF (0x13700000, 4 KB) yalniz salt okuma */
+		lb = ioremap_wc(KK_DDR_LOG_PHYS, KK_DDR_LOG_SIZE);
+		if (lb) {
+			for (bi = 0; bi < KK_DDR_LOG_SIZE && oi < sizeof(oz) - 1; bi++) {
+				u8 c = readb(lb + bi);
+				if (c >= 0x20 && c < 0x7f)
+					oz[oi++] = (char)c;
+				else if (c == '\n' && oi > 0 && oz[oi - 1] != '|')
+					oz[oi++] = '|';
+			}
+			oz[oi] = '\0';
+			iounmap(lb);
+			dev_info(k->dev, "kk: iomcu: ddr_log_4k ascii=%u \"%s\"\n", oi, oi ? oz : "-");
+		}
 		return -ETIMEDOUT;
 	}
 	k->sh3_ok = 1;
@@ -707,10 +736,62 @@ static ssize_t xyz_show(struct device *dev, struct device_attribute *a, char *bu
 }
 static DEVICE_ATTR_RO(xyz);
 
+static ssize_t iomcu_log_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct kk_sh *k = dev_get_drvdata(dev);
+	void __iomem *lb;
+	ssize_t n = 0;
+	unsigned int i, nz = 0;
+	u32 w[4] = { 0 };
+	char tmp[513];
+	unsigned int ti = 0;
+
+	/* SH3-b2: DDR_LOG_BUFF (0x13700000, 4 KB) tek bolge salt okuma */
+	lb = ioremap_wc(KK_DDR_LOG_PHYS, KK_DDR_LOG_SIZE);
+	if (!lb)
+		return -ENOMEM;
+	for (i = 0; i < 4; i++)
+		w[i] = readl(lb + i * 4);
+	for (i = 0; i < KK_DDR_LOG_SIZE; i++) {
+		u8 c = readb(lb + i);
+		if (c)
+			nz++;
+		if (c >= 0x20 && c < 0x7f) {
+			if (ti < sizeof(tmp) - 1)
+				tmp[ti++] = (char)c;
+		} else if (c == '\n' && ti > 0 && tmp[ti - 1] != '|') {
+			if (ti < sizeof(tmp) - 1)
+				tmp[ti++] = '|';
+		}
+	}
+	tmp[ti] = '\0';
+	iounmap(lb);
+
+	n += sysfs_emit_at(buf, n, "ddr_log 0x%lx nz=%u w0..3=%08x %08x %08x %08x\n",
+			   KK_DDR_LOG_PHYS, nz, w[0], w[1], w[2], w[3]);
+	mutex_lock(&k->kilit);
+	if (k->ipc) {
+		n += sysfs_emit_at(buf, n,
+				   "ao_mb mode 0..5=%x/%x/%x/%x/%x/%x src 0..5=%x/%x/%x/%x/%x/%x cpu1_irst=0x%x\n",
+				   ao_r(k, AO_MB_MODE(0)), ao_r(k, AO_MB_MODE(1)),
+				   ao_r(k, AO_MB_MODE(2)), ao_r(k, AO_MB_MODE(3)),
+				   ao_r(k, AO_MB_MODE(4)), ao_r(k, AO_MB_MODE(5)),
+				   ao_r(k, AO_MB_SRC(0)), ao_r(k, AO_MB_SRC(1)),
+				   ao_r(k, AO_MB_SRC(2)), ao_r(k, AO_MB_SRC(3)),
+				   ao_r(k, AO_MB_SRC(4)), ao_r(k, AO_MB_SRC(5)),
+				   ao_r(k, AO_IPC_CPU1_IRST));
+	}
+	mutex_unlock(&k->kilit);
+	n += sysfs_emit_at(buf, n, "ascii(%u): %s\n", ti, ti ? tmp : "-");
+	return n;
+}
+static DEVICE_ATTR_RO(iomcu_log);
+
 static struct attribute *kk_sh_attrs[] = {
 	&dev_attr_komut.attr,
 	&dev_attr_durum.attr,
 	&dev_attr_xyz.attr,
+	&dev_attr_iomcu_log.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(kk_sh);

@@ -1141,7 +1141,7 @@ config KK_FAZ4
 	  No FCP/high-voltage negotiation.
 
 config KK_IOMCU_ACCEL
-	bool "Kara Kutu: Kirin 710 IOMCU TAG_ACCEL minimal client (default off)"
+	tristate "Kara Kutu: Kirin 710 IOMCU TAG_ACCEL minimal client (default off)"
 	depends on OF
 	help
 	  Minimal AO-IPC (0xfff22000) client for Kirin 710 IOMCU TAG_ACCEL.

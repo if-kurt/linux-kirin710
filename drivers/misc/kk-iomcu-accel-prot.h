@@ -28,7 +28,8 @@ typedef int32_t  s32;
 
 #define KK_SH_TAG_ACCEL		0x01u
 #define KK_SH_TAG_I2C		0x83u
-#define KK_SH_TAG_SYS		0x8Au
+#define KK_SH_TAG_SYS		0x89u
+#define KK_SH_TAG_SHAREMEM	0x8Eu
 #define KK_SH_TAG_END		0xFFu
 
 #define KK_SH_CMD_OPEN_REQ	0x01u
@@ -41,15 +42,18 @@ typedef int32_t  s32;
 #define KK_SH_CMD_SYS_STAT_REQ	0x2Bu
 #define KK_SH_CMD_SYS_DYNL_REQ	0x2Du
 #define KK_SH_CMD_SYS_DYNL_RSP	0x2Eu
+#define KK_SH_CMD_SHMEM_RECV	0x3Bu
 
 #define KK_SH_SUBCMD_SET_PARAM	0x02u
 
 #define KK_SH_ST_MINSYSREADY	2u
 #define KK_SH_ST_MCUREADY	4u
 
-#define KK_SH_FILE_BASIC_APP	0u
+#define KK_SH_FILE_ADAPT	15u	/* canli.dts:16813 adapt_file_id = <0x0f> */
 #define KK_SH_FILE_BMI160_ACC	33u
 #define KK_SH_FILE_LSM6DS3_ACC	34u
+#define KK_SH_FILE_BMI160_GYRO	35u
+#define KK_SH_FILE_LSM6DS3_GYRO	36u
 
 struct kk_sh_pkt_hdr {
 	u8 tag;
@@ -76,9 +80,11 @@ struct kk_sh_sys_stat {
 	u16 version;
 } __attribute__((packed));
 
+/* 4.9 pkt_combo_bus_trans_req_t (protocol.h:710): __packed DEGIL -> busid sonrasi 3 B pad! */
 struct kk_sh_i2c_req {
 	struct kk_sh_pkt_hdr hd;
 	u8 busid;
+	u8 pad[3];
 	u32 i2c_addr;
 	u16 rx_len;
 	u16 tx_len;
@@ -100,39 +106,40 @@ struct kk_sh_interval_req {
 	u8 reserved[3];
 } __attribute__((packed));
 
-/* 4.9 g_sensor_platform_data (sensor_detect.h) birebir duzen (82 B) */
+/* 4.9 struct sensor_combo_cfg (__packed, 7 B) + struct g_sensor_platform_data (unpacked, 92 B) */
 struct kk_sh_acc_cfg {
-	u8 bus_type;
-	u8 bus_num;
-	u8 disable_sample_thread;
-	u8 rsv0;
-	u32 i2c_addr;
-	u8 axis_map_x;
-	u8 axis_map_y;
-	u8 axis_map_z;
-	u8 negate_x;
-	u8 negate_y;
-	u8 negate_z;
-	u8 used_int_pin;
-	u8 gpio_int1;
-	u8 gpio_int2;
-	u8 gpio_int2_sh;
-	u16 poll_interval;
-	s32 offset_x;
-	s32 offset_y;
-	s32 offset_z;
-	s32 sensitivity_x;
-	s32 sensitivity_y;
-	s32 sensitivity_z;
-	u8 device_type;
-	u8 calibrate_style;
-	u8 calibrate_way;
-	u8 rsv1;
-	u16 x_cal_thr;
-	u16 y_cal_thr;
-	u16 z_cal_thr;
-	u8 wakeup_dur;
-	u8 extend_data[32];
+	u8 bus_type;		/* 0 */
+	u8 bus_num;		/* 1 */
+	u8 disable_sample_thread; /* 2 */
+	u32 i2c_addr;		/* 3..6 (packed inside sensor_combo_cfg!) */
+	u8 axis_map_x;		/* 7 */
+	u8 axis_map_y;		/* 8 */
+	u8 axis_map_z;		/* 9 */
+	u8 negate_x;		/* 10 */
+	u8 negate_y;		/* 11 */
+	u8 negate_z;		/* 12 */
+	u8 used_int_pin;	/* 13 */
+	u16 gpio_int1;		/* 14..15 (GPIO_NUM_TYPE = u16) */
+	u16 gpio_int2;		/* 16..17 */
+	u16 gpio_int2_sh;	/* 18..19 */
+	u16 poll_interval;	/* 20..21 */
+	u16 pad0;		/* 22..23 (4B align for int offset_x) */
+	s32 offset_x;		/* 24..27 */
+	s32 offset_y;		/* 28..31 */
+	s32 offset_z;		/* 32..35 */
+	s32 sensitivity_x;	/* 36..39 */
+	s32 sensitivity_y;	/* 40..43 */
+	s32 sensitivity_z;	/* 44..47 */
+	u8 device_type;		/* 48 */
+	u8 calibrate_style;	/* 49 */
+	u8 calibrate_way;	/* 50 */
+	u8 pad1;		/* 51 (2B align for u16 x_cal_thr) */
+	u16 x_cal_thr;		/* 52..53 */
+	u16 y_cal_thr;		/* 54..55 */
+	u16 z_cal_thr;		/* 56..57 */
+	u8 wakeup_dur;		/* 58 */
+	u8 extend_data[32];	/* 59..90 */
+	u8 pad2;		/* 91 (struct tail pad -> 92 B) */
 } __attribute__((packed));
 
 struct kk_sh_common_data {
@@ -265,42 +272,46 @@ static inline unsigned int kk_sh_i2c_oku_paket(struct kk_sh_i2c_req *req, u16 tr
 	req->rx_len = 1u;
 	req->tx_len = 1u;
 	req->tx[0] = reg_off;
-	req->hd.length = (u16)(1u + 4u + 2u + 2u + 1u); /* busid+addr+rx_len+tx_len+tx[0] = 10 B */
+	req->hd.length = (u16)(1u + 3u + 4u + 2u + 2u + 1u); /* busid+pad[3]+addr+rx_len+tx_len+tx[0] = 13 B */
 	return (unsigned int)sizeof(req->hd) + req->hd.length;
 }
 
 static inline unsigned int kk_sh_dynload_paket(struct kk_sh_dynload_req *req, u16 tranid,
-					       u16 accel_file_id)
+					       u16 accel_file_id, u16 pair_file_id)
 {
+	unsigned int cnt = 0;
+
 	memset(req, 0, sizeof(*req));
 	req->hd.tag = KK_SH_TAG_SYS;
 	req->hd.cmd = KK_SH_CMD_SYS_DYNL_REQ;
 	req->hd.resp = 1u;
 	req->hd.tranid = tranid;
 	req->end = 1u;
-	req->file_count = 2u;
-	req->file_list[0] = KK_SH_FILE_BASIC_APP;
-	req->file_list[1] = accel_file_id;
-	req->hd.length = (u16)(2u + 2u * sizeof(u16)); /* 6 B */
+	req->file_list[cnt++] = accel_file_id;
+	if (pair_file_id)
+		req->file_list[cnt++] = pair_file_id;
+	req->file_count = (u8)cnt;
+	req->hd.length = (u16)(2u + cnt * sizeof(u16));
 	return (unsigned int)sizeof(req->hd) + req->hd.length;
 }
 
 static inline int kk_sh_accel_veri_coz(const struct kk_sh_pkt_hdr *hd, s32 *x, s32 *y, s32 *z)
 {
 	const struct kk_sh_common_data *cd;
-	const struct kk_sh_xyz *xyz;
+	const s32 *xyz;
 
 	if (!hd || hd->tag != KK_SH_TAG_ACCEL || hd->cmd != KK_SH_CMD_DATA_REQ)
 		return 0;
-	if (hd->length + sizeof(*hd) < sizeof(*cd) + sizeof(*xyz))
+	/* 4.9 pkt_common_data_t (24 B) + xyz (12 B = 3*s32, toplam 36 B = 0x24) veya 16 B */
+	if (hd->length + sizeof(*hd) < sizeof(*cd) + 12u)
 		return 0;
 	cd = (const struct kk_sh_common_data *)hd;
 	if (cd->cnt == 0)
 		return 0;
-	xyz = (const struct kk_sh_xyz *)((const u8 *)hd + sizeof(*cd));
-	if (x) *x = xyz->x;
-	if (y) *y = xyz->y;
-	if (z) *z = xyz->z;
+	xyz = (const s32 *)((const u8 *)hd + sizeof(*cd));
+	if (x) *x = xyz[0];
+	if (y) *y = xyz[1];
+	if (z) *z = xyz[2];
 	return 1;
 }
 

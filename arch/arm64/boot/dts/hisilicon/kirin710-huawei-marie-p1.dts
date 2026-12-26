@@ -96,6 +96,14 @@
 				reg = <0x22>;
 				karakutu,dwc3 = <&usb_dwc3>;
 			};
+
+			/* G168: NXP PN553 NFC @ I2C4 0x28 — acilista KAPALI (0 yazma),
+			 * DLOAD=0 sabit, HISEE/eSE kapali; IRQ=gpio18.3 (SPI 102, IRQF_SHARED). */
+			nfc@28 {
+				compatible = "karakutu,pn553-nfc";
+				reg = <0x28>;
+				interrupts = <GIC_SPI 102 IRQ_TYPE_LEVEL_HIGH>;
+			};
 		};
 
 		i2c4-kapi {

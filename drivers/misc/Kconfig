@@ -1148,6 +1148,15 @@ config KK_IOMCU_ACCEL
 	  Performs zero hardware reads or writes at boot; all SH0-SH6 steps
 	  are triggered explicitly via sysfs. No PMIC or iomcu_crgctrl writes.
 
+config KK_PN553
+	bool "Kara Kutu: NXP PN553 NFC driver on Kirin 710 I2C4 (default off)"
+	depends on I2C && OF && KK_I2C4_KAPI && KK_TUS
+	help
+	  Minimal NXP PN553 NCI character driver (/dev/kk-nfc) on Kirin 710
+	  I2C4 0x28. Leaves chip powered OFF at boot with zero hardware writes.
+	  Strictly enforces DLOAD=0 (read-only) and blocks HISEE/eSE (NCI GID
+	  0x02, non-DH listen routing, and proprietary eSE/DLOAD commands).
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

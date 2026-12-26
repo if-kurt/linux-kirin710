@@ -45,6 +45,10 @@
 #define KK_K3_FIRTINA_PMIC	50	/* PMIC line interrupts without a key bit per second */
 #define KK_K3_KAYIT		40
 
+/* Shared PL061 gpio18 (SPI 102) RMW lock: VolUp (pin 0) and PN553 IRQ (pin 3) */
+DEFINE_SPINLOCK(kk_g18_pl_lock);
+EXPORT_SYMBOL_GPL(kk_g18_pl_lock);
+
 struct kk_k3_yazma {
 	const char *ne;
 	unsigned int adres;
@@ -178,11 +182,12 @@ static void kk_k3_yok_dw(struct work_struct *w)
 
 static void kk_k3_ie_kapat(struct kk_k3 *k, void __iomem *b, unsigned int pin)
 {
+	spinlock_t *lk = (b == k->g18) ? &kk_g18_pl_lock : &k->pl_kilit;
 	unsigned long fl;
 
-	spin_lock_irqsave(&k->pl_kilit, fl);
+	spin_lock_irqsave(lk, fl);
 	writel(readl(b + KK_K3_GPIOIE) & ~BIT(pin) & 0xff, b + KK_K3_GPIOIE);
-	spin_unlock_irqrestore(&k->pl_kilit, fl);
+	spin_unlock_irqrestore(lk, fl);
 }
 
 static irqreturn_t kk_k3_irq18(int irq, void *d)
@@ -294,13 +299,14 @@ static void kk_k3_kenar(struct kk_k3 *k, void __iomem *b, const char *ad, unsign
 
 static void kk_k3_ie_ac(struct kk_k3 *k, void __iomem *b, const char *ad, unsigned int fiz, unsigned int pin)
 {
+	spinlock_t *lk = (b == k->g18) ? &kk_g18_pl_lock : &k->pl_kilit;
 	unsigned long fl;
 	unsigned int v;
 
-	spin_lock_irqsave(&k->pl_kilit, fl);
+	spin_lock_irqsave(lk, fl);
 	v = (readl(b + KK_K3_GPIOIE) | BIT(pin)) & 0xff;
 	writel(v, b + KK_K3_GPIOIE);
-	spin_unlock_irqrestore(&k->pl_kilit, fl);
+	spin_unlock_irqrestore(lk, fl);
 	kk_k3_kaydet(k, ad, fiz + KK_K3_GPIOIE, v, readl(b + KK_K3_GPIOIE) & 0xff);
 }
 
@@ -342,7 +348,8 @@ static int kk_k3_baslat(struct kk_k3 *k)
 		kk_k3_giris(k, k->g18, "g18", f18, KK_K3_PIN_VOLUP);
 		kk_k3_kenar(k, k->g18, "g18", f18, KK_K3_PIN_VOLUP);
 		k->durum_up = !(readl(k->g18 + kk_k3_data_ofs(KK_K3_PIN_VOLUP)) & BIT(KK_K3_PIN_VOLUP));
-		e = devm_request_threaded_irq(k->dev, k->irq18, NULL, kk_k3_irq18, IRQF_ONESHOT, "kk-tus-g18", k);
+		e = devm_request_threaded_irq(k->dev, k->irq18, NULL, kk_k3_irq18,
+					      IRQF_ONESHOT | IRQF_SHARED, "kk-tus-g18", k);
 		if (e) {
 			dev_err(k->dev, "kk: tus: gpio18 irq %d: %d\n", k->irq18, e);
 		} else {

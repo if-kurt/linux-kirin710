@@ -33,6 +33,7 @@ obj-$(CONFIG_KK_BT_KAPI)	+= kk-bt-kapi.o
 obj-$(CONFIG_KK_FAZ4)		+= kk-faz4.o
 obj-$(CONFIG_KK_IOMCU_ACCEL)	+= kk-iomcu-accel.o
 obj-$(CONFIG_KK_PN553)		+= kk-pn553.o
+obj-$(CONFIG_KK_TITRESIM)	+= kk-titresim.o
 obj-$(CONFIG_KK_LM36274_KK)	+= kk-lm36274.o
 obj-$(CONFIG_KK_SDIO_KAPI)	+= kk-sdio-kapi.o
 obj-$(CONFIG_KK_SDIO_KAPI_SAHTE)	+= kk-sdio-sahte.o

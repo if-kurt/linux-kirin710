@@ -29,6 +29,7 @@
 #define KK_PMIC_IRQ_MASK1	0x18d
 #define KK_PMIC_IRQ0		0x19b
 #define KK_PMIC_IRQ1		0x19c
+#define KK_PMIC_LDO31_CTRL	0x2e	/* G178-C kk-titresim (0x66 zaten 0x05, yazilmaz) */
 
 static bool kk_spmi_yazilabilir(struct device *dev, unsigned int reg)
 {
@@ -37,6 +38,11 @@ static bool kk_spmi_yazilabilir(struct device *dev, unsigned int reg)
 #ifdef CONFIG_KK_TUS
 	/* G98 kk-tus-k3: power key IRQ mask/clear (4.9 hisi_pmic_spmi irq-mask-addr <0x18c 2>, irq-addr <0x19b 2>) */
 	if (reg == KK_PMIC_IRQ_MASK0 || reg == KK_PMIC_IRQ_MASK1 || reg == KK_PMIC_IRQ0 || reg == KK_PMIC_IRQ1)
+		return true;
+#endif
+#ifdef CONFIG_KK_TITRESIM
+	/* G178-C kk-titresim: yalniz BOOST_LDO31 0x2E ac/kapa */
+	if (reg == KK_PMIC_LDO31_CTRL)
 		return true;
 #endif
 	return false;

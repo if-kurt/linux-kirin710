@@ -968,6 +968,16 @@ config KK_HI1102_M3C_MICE_MDNS
 	  own A/PTR/SRV(7250)/TXT records for kara-kutu.local and
 	  Kara Kutu._display._tcp.local matching wlan0's own IPv4 address.
 
+config KK_HI1102_M3C_AP
+	bool "Kara Kutu: Hi1102 M3c gated backup-router AP mode (WPA2-PSK CCMP, off by default)"
+	depends on KK_HI1102_M3C && KK_HI1102_M3C_L3_GENIS
+	default n
+	help
+	  Kara Kutu (G179, M-6 backup router): enables gated AP mode on wlan0
+	  for WPA2-PSK CCMP on non-DFS TR channels (2.4 GHz 1..13 or 5 GHz
+	  36/40/44/48, max 5 stations). Strictly OFF at boot
+	  (kk_m3c_ap_ac=0) and opens only when enabled by root for Modem mode.
+
 config KK_HI6523_O1
 	bool "Kara Kutu: hi6523 reader also reads STATUS0 (0x06) and 0x8E"
 	depends on KK_HI6523_OKU
@@ -1156,6 +1166,17 @@ config KK_PN553
 	  I2C4 0x28. Leaves chip powered OFF at boot with zero hardware writes.
 	  Strictly enforces DLOAD=0 (read-only) and blocks HISEE/eSE (NCI GID
 	  0x02, non-DH listen routing, and proprietary eSE/DLOAD commands).
+
+config KK_TITRESIM
+	bool "Kara Kutu: Hi6555v200 BOOST_LDO31 vibrator driver (test image)"
+	depends on OF && SPMI && REGMAP
+	default n
+	help
+	  Minimal vibrator motor driver via PMIC Hi6555v200 BOOST_LDO31
+	  (0x2E bit 0 only when 0x66 VSET is already 0x05 = 3.0 V).
+	  Zero hardware writes at boot; read-before/write/read-back audit;
+	  <= 500 ms per pulse, <= 3000 ms per 10 s sliding window, auto-OFF
+	  on hrtimer, reboot, panic, and driver exit.
 
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"

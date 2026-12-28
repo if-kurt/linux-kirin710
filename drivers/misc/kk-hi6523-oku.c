@@ -32,6 +32,10 @@
 #include "kk-sarj.h"
 #include "kk-otg.h"
 #include "kk-faz4.h"
+#include "kk-fcp.h"
+#if IS_ENABLED(CONFIG_KK_FCP_9V)
+#include "kk-fcp-karar.h"
+#endif
 #if IS_ENABLED(CONFIG_KK_OTG)
 #include "kk-otg-karar.h"
 #endif
@@ -283,6 +287,16 @@ static noinline int kk_d_otg_yaz(void *ctx, u8 reg, u8 v)
 }
 #endif
 
+#if IS_ENABLED(CONFIG_KK_FCP_9V)
+/* G182-A: Huawei FCP beyaz listeli hi6523 I2C yazma yolu (0x92 VTERM / 0x0C IRQ0 yasak) */
+static noinline int kk_d_fcp_yaz(void *ctx, u8 reg, u8 v)
+{
+	if (WARN_ON(!kk_fcp_yaz_izinli_reg(reg)))
+		return -EPERM;
+	return i2c_smbus_write_byte_data(ctx, reg, v);
+}
+#endif
+
 static int kk_probe(struct i2c_client *c)
 {
 	struct kk_hi *h;
@@ -337,6 +351,9 @@ static int kk_probe(struct i2c_client *c)
 		kk_otg_hi_kaydet(&ouc);
 	}
 #endif
+#if IS_ENABLED(CONFIG_KK_FCP_9V)
+	kk_fcp_bagla(&c->dev, c, kk_d_oku, kk_d_fcp_yaz);
+#endif
 	return 0;
 }
 
@@ -344,6 +361,9 @@ static void kk_remove(struct i2c_client *c)
 {
 	struct kk_hi *h = i2c_get_clientdata(c);
 
+#if IS_ENABLED(CONFIG_KK_FCP_9V)
+	kk_fcp_ayir();
+#endif
 #if IS_ENABLED(CONFIG_KK_OTG)
 	kk_otg_hi_birak();
 #endif

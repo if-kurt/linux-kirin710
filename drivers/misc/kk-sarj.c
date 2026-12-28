@@ -47,6 +47,7 @@
 #include "kk-sarj.h"
 #include "kk-otg.h"
 #include "kk-faz4.h"
+#include "kk-fcp.h"
 
 enum kk_durum { D_BASLA, D_DINLENME, D_BEKLE, D_SARJ, D_ENGEL, D_SIGORTA };
 static const char * const kk_durum_ad[] = { "BASLA", "DINLENME", "BEKLE", "SARJ", "ENGEL", "SIGORTA" };
@@ -131,7 +132,7 @@ struct kk_sarj {
 	unsigned int ardisik_okuma, ardisik_yazma, n_gecis, n_pencere, n_yazma, n_okuma_hata, n_yazma_hata;
 
 	/* G42: WDT katmanı */
-	unsigned long son_yazma, son_besleme, kapanis;	/* jiffies */
+	unsigned long son_yazma, son_besleme, kapanis, son_tik;	/* jiffies */
 	bool wdt_izle, wdt_uyarildi, besleme_kes;
 	unsigned int n_besleme, n_besleme_hata, n_wdt_kur, n_dusus, p_besleme, p_besleme_azami_ms;
 	unsigned int ardisik_besleme;	/* pencereler arası; yalnız başarılı beslemede sıfırlanır */
@@ -215,9 +216,9 @@ static int kk_chg_en(struct kk_sarj *s, bool acik, const char *neden)
 			r = s->a.oku(s->a.ctx, KK_HI_CHG2, &c2);
 		if (r)
 			goto hata;
-		if (!kk_hi_param_uygun_tavan(b0, c1, c2, kk_faz4_tavan_ma())) {
+		if (!kk_hi_param_uygun_tavan_ichg(b0, c1, c2, kk_faz4_tavan_ma(), kk_fcp_ichg_tavan_ma())) {
 			dev_warn(s->dev, "kk: sarj: parametre kapisi: VTERM=%d (<=%d) ICHG=%d (<=%d) IIN=%d (<=%d) -> sarj ACILMADI\n",
-				 kk_hi_vterm_mv(c2), KK_HI_VTERM_TAVAN, kk_hi_ichg_ma(c1), KK_HI_ICHG_TAVAN,
+				 kk_hi_vterm_mv(c2), KK_HI_VTERM_TAVAN, kk_hi_ichg_ma(c1), kk_fcp_ichg_tavan_ma(),
 				 kk_hi_iin_ma(b0), kk_faz4_tavan_ma());
 			return -EPERM;
 		}
@@ -641,7 +642,7 @@ static void kk_adim(struct kk_sarj *s)
 			s->wdt_uyarildi = true;
 		}
 	}
-	param_ok = kk_hi_param_uygun_tavan(s->b0, s->c1, s->c2, kk_faz4_tavan_ma());
+	param_ok = kk_hi_param_uygun_tavan_ichg(s->b0, s->c1, s->c2, kk_faz4_tavan_ma(), kk_fcp_ichg_tavan_ma());
 	dinlenik = abs(s->ibat) <= (int)s->ocv_ibat_ma;
 
 	/* 1. güvenlik engelleri (her durumda önce) */
@@ -756,6 +757,7 @@ static void kk_tik(struct work_struct *w)
 	struct kk_sarj *s = container_of(to_delayed_work(w), struct kk_sarj, tik);
 
 	mutex_lock(&s->kilit);
+	WRITE_ONCE(s->son_tik, jiffies);
 	kk_adim(s);
 	mutex_unlock(&s->kilit);
 	if (!atomic_read(&s->sigorta))
@@ -829,6 +831,7 @@ void kk_sarj_sigorta(unsigned int zaman_ms)
 {
 	struct kk_sarj *s = READ_ONCE(kk_tek);
 
+	kk_fcp_sigorta();
 	kk_otg_sigorta_kes();
 	if (!s || atomic_xchg(&s->sigorta, 1))
 		return;
@@ -1232,7 +1235,7 @@ struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a)
 	s->etkin = true;
 	s->d = D_BASLA;
 	s->d_bas = jiffies;
-	s->son_yazma = s->son_besleme = s->kapanis = jiffies;
+	s->son_yazma = s->son_besleme = s->kapanis = s->son_tik = jiffies;
 	r = devm_device_add_group(dev, &kk_sarj_grup);
 	if (r)
 		return ERR_PTR(r);
@@ -1279,3 +1282,31 @@ int kk_sarj_faz4_bayrak(void *ctx)
 	return b;
 }
 EXPORT_SYMBOL_GPL(kk_sarj_faz4_bayrak);
+
+void kk_sarj_fcp_bilgi(bool *ust_ulasti, unsigned long *son_tik)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	bool u = false;
+
+	if (!s) {
+		if (ust_ulasti)
+			*ust_ulasti = false;
+		if (son_tik)
+			*son_tik = jiffies;
+		return;
+	}
+	if (ust_ulasti) {
+		mutex_lock(&s->kilit);
+		if (s->ocv_var && s->ocv >= (int)s->ust_mv)
+			u = true;
+		else if (s->vbat >= (int)s->vbat_tavan_mv)
+			u = true;
+		else if (s->d == D_BEKLE)
+			u = true;
+		mutex_unlock(&s->kilit);
+		*ust_ulasti = u;
+	}
+	if (son_tik)
+		*son_tik = READ_ONCE(s->son_tik);
+}
+EXPORT_SYMBOL_GPL(kk_sarj_fcp_bilgi);

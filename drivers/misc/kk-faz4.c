@@ -15,6 +15,7 @@
 #include <linux/string.h>
 #include <linux/workqueue.h>
 #include "kk-faz4.h"
+#include "kk-fcp.h"
 
 /* G156-C: onayli 5 V tanima; cmdline kk_faz4.bc=0 / kk_faz4.iin=0 ile tamamen kapatilabilir. */
 static bool bc = true;
@@ -112,6 +113,19 @@ int kk_faz4_tavan_ma(void)
 	return atomic_read(&f4.tavan);
 }
 EXPORT_SYMBOL_GPL(kk_faz4_tavan_ma);
+
+bool kk_faz4_dcp_kesin(void)
+{
+	bool dcp = false;
+
+	if (!READ_ONCE(f4.calisiyor))
+		return false;
+	mutex_lock(&f4.kilit);
+	dcp = (f4.d.vbus && f4.d.bc_tip == KK_F4_DCP);
+	mutex_unlock(&f4.kilit);
+	return dcp;
+}
+EXPORT_SYMBOL_GPL(kk_faz4_dcp_kesin);
 
 static int kk_f4_iin_yaz(u8 eski_b0, int kod, const char *neden)
 {
@@ -224,7 +238,7 @@ static void kk_f4_is(struct work_struct *w)
 			 kk_f4_kod_ma(c.hedef_kod));
 	f4.son_neden = c.neden;
 
-	if (c.yaz_kod != KK_F4_NONE && !r) {
+	if (c.yaz_kod != KK_F4_NONE && !r && !kk_fcp_aktif()) {
 		if ((bayrak & 2) && kk_f4_kod_ma(c.yaz_kod) > g.mevcut_ma) {
 			dev_info(f4.dev, "kk: faz4: sigorta/kapanis: yukseltme atlandi\n");
 		} else {

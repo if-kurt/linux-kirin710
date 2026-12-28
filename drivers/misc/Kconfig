@@ -1178,6 +1178,20 @@ config KK_TITRESIM
 	  <= 500 ms per pulse, <= 3000 ms per 10 s sliding window, auto-OFF
 	  on hrtimer, reboot, panic, and driver exit.
 
+config KK_FCP_9V
+	bool "Kara Kutu: Huawei FCP 9V fast-charge driver on hi6523 (default off at runtime)"
+	depends on I2C && OF && KK_SARJ_POLITIKA && KK_FAZ4
+	default n
+	help
+	  Kara Kutu (G182): Huawei FCP 9V 2A fast-charge driver for hi6523
+	  (I2C6 0x6B), tailored for Huawei HW-090200EH0 USB-A adapter.
+	  Default OFF (5V, zero writes at boot); activates 9V only when
+	  explicitly enabled via /sys/kernel/kk_fcp/hizli_sarj and FCP
+	  adapter is confirmed. Sets OVP and <=2A current limits before
+	  stepping voltage; reverts to 5V on battery temp outside 10-40 C,
+	  charger IC temp >= 55 C (HKADC ch5 / therm), upper charge limit,
+	  heartbeat timeout, error, unplug, comm loss, or reboot.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

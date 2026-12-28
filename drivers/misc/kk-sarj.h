@@ -41,6 +41,7 @@ struct kk_sarj;
 struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a);
 void kk_sarj_durdur(struct kk_sarj *s);
 int kk_sarj_faz4_bayrak(void *ctx);
+void kk_sarj_fcp_bilgi(bool *ust_ulasti, unsigned long *son_tik);
 
 #if IS_ENABLED(CONFIG_KK_SARJ_POLITIKA)
 /* Sigorta: reboot'tan hemen önce CHG_EN=0 dener; en çok zaman_ms bekler, sonra her koşulda döner. */
@@ -57,10 +58,15 @@ int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli);
 int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in);
 /* G156-C: PMIC 0x06 b1 VBUS salt okuma */
 int kk_sensor_vbus(int *vbus);
+/* G182: LPM3 HKADC ch5 (sarj yongasi NTC) ve onbellekteki SoC en yuksek sicaklik (salt okuma) */
+int kk_sensor_sarj_sicaklik(int *chip_mc);
+int kk_sensor_soc_max(int *soc_mc, bool *gecerli);
 #else
 static inline int kk_sensor_pil(int *vbat_mv, int *ibat_ma, int *pil_mc, bool *sic_gecerli) { return -ENODEV; }
 static inline int kk_sensor_coul_cc(u32 *cl_out, u32 *cl_in) { return -ENODEV; }
 static inline int kk_sensor_vbus(int *vbus) { return -ENODEV; }
+static inline int kk_sensor_sarj_sicaklik(int *chip_mc) { return -ENODEV; }
+static inline int kk_sensor_soc_max(int *soc_mc, bool *gecerli) { return -ENODEV; }
 #endif
 
 #if IS_ENABLED(CONFIG_KK_SARJ_TEST)

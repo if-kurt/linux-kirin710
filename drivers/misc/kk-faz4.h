@@ -21,6 +21,7 @@ void kk_faz4_bc_birak(void);
 void kk_faz4_vbus_kaydet(void (*fn)(void *ctx, int vbus), void *ctx);
 void kk_faz4_vbus_birak(void);
 int kk_faz4_tavan_ma(void);
+bool kk_faz4_dcp_kesin(void);
 int kk_faz4_baslat(struct device *dev, const struct kk_sarj_arka *a,
 		   int (*bayrak)(void *ctx), void *bayrak_ctx);
 void kk_faz4_durdur(void);
@@ -34,6 +35,7 @@ static inline void kk_faz4_bc_birak(void) { }
 static inline void kk_faz4_vbus_kaydet(void (*fn)(void *ctx, int vbus), void *ctx) { }
 static inline void kk_faz4_vbus_birak(void) { }
 static inline int kk_faz4_tavan_ma(void) { return KK_HI_IIN_TAVAN; }
+static inline bool kk_faz4_dcp_kesin(void) { return false; }
 static inline int kk_faz4_baslat(struct device *dev, const struct kk_sarj_arka *a,
 				 int (*bayrak)(void *ctx), void *bayrak_ctx) { return 0; }
 static inline void kk_faz4_durdur(void) { }

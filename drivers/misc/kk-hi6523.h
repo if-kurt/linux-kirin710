@@ -99,17 +99,27 @@ static inline int kk_hi_wdt_sn(u8 wdt)
 /* Ek koşul (G39): CHG_EN=1'den önce VTERM <= 4400 mV, ICHG <= 500 mA, IIN <= tavan (varsayilan 470, DCP <= 2000) */
 #define KK_HI_VTERM_TAVAN	4400
 #define KK_HI_ICHG_TAVAN	500
+#define KK_HI_ICHG_FCP_TAVAN	2000
 #define KK_HI_IIN_TAVAN		470
 #define KK_HI_IIN_DCP_TAVAN	2000
 
-static inline bool kk_hi_param_uygun_tavan(u8 buck0, u8 chg1, u8 chg2, int iin_tavan)
+static inline bool kk_hi_param_uygun_tavan_ichg(u8 buck0, u8 chg1, u8 chg2, int iin_tavan, int ichg_tavan)
 {
 	if (iin_tavan < KK_HI_IIN_TAVAN)
 		iin_tavan = KK_HI_IIN_TAVAN;
 	if (iin_tavan > KK_HI_IIN_DCP_TAVAN)
 		iin_tavan = KK_HI_IIN_DCP_TAVAN;
-	return kk_hi_vterm_mv(chg2) <= KK_HI_VTERM_TAVAN && kk_hi_ichg_ma(chg1) <= KK_HI_ICHG_TAVAN &&
+	if (ichg_tavan < KK_HI_ICHG_TAVAN)
+		ichg_tavan = KK_HI_ICHG_TAVAN;
+	if (ichg_tavan > KK_HI_ICHG_FCP_TAVAN)
+		ichg_tavan = KK_HI_ICHG_FCP_TAVAN;
+	return kk_hi_vterm_mv(chg2) <= KK_HI_VTERM_TAVAN && kk_hi_ichg_ma(chg1) <= ichg_tavan &&
 	       kk_hi_iin_ma(buck0) <= iin_tavan;
+}
+
+static inline bool kk_hi_param_uygun_tavan(u8 buck0, u8 chg1, u8 chg2, int iin_tavan)
+{
+	return kk_hi_param_uygun_tavan_ichg(buck0, chg1, chg2, iin_tavan, KK_HI_ICHG_TAVAN);
 }
 
 static inline bool kk_hi_param_uygun(u8 buck0, u8 chg1, u8 chg2)

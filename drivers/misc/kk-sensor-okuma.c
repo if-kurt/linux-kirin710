@@ -47,7 +47,7 @@
 #include <linux/workqueue.h>
 #include "kk-sarj.h"
 #include "kk-otg.h"	/* G39: sigorta kancası (yalnız CONFIG_KK_SARJ_POLITIKA; cihazda boş satır içi) */
-#ifdef CONFIG_KK_MODEM_M5A
+#if IS_ENABLED(CONFIG_KK_MODEM_M5A) || IS_ENABLED(CONFIG_KK_FCP_9V)
 #include "kk-m5a-hkadc.h"
 #endif
 
@@ -732,11 +732,11 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 }
 static DEVICE_ATTR_RO(durum);
 
-#ifdef CONFIG_KK_MODEM_M5A
+#if IS_ENABLED(CONFIG_KK_MODEM_M5A) || IS_ENABLED(CONFIG_KK_FCP_9V)
 /*
- * G172 M-5a: read-only LPM3 HKADC query restricted strictly to ch4 (pa_0 NTC)
- * and ch8 (antenna_board_adc), using the existing mailbox-16/0 mutex path.
- * Zero new MMIO/PMIC/SPMI writes.
+ * G172 M-5a / G182 FCP: read-only LPM3 HKADC query restricted strictly to
+ * ch4 (pa_0 NTC), ch5 (charger NTC) and ch8 (antenna_board_adc), using the
+ * existing mailbox-16/0 mutex path. Zero new MMIO/PMIC/SPMI writes.
  */
 static int kk_m5a_hkadc_tek_oku(struct kk_sensor *k, u32 ch, int *raw_out, u32 *rx0_out, u32 *rx1_out)
 {
@@ -777,6 +777,34 @@ static int kk_m5a_hkadc_tek_oku(struct kk_sensor *k, u32 ch, int *raw_out, u32 *
 	return 0;
 }
 
+int kk_sensor_sarj_sicaklik(int *chip_mc)
+{
+	struct kk_sensor *k = READ_ONCE(kk_sensor_tek);
+	int raw = -1, mv, mc, r;
+	u32 rx0 = 0, rx1 = 0;
+
+	if (!k || !chip_mc)
+		return -ENODEV;
+	r = kk_m5a_hkadc_tek_oku(k, KK_M5A_HKADC_CH_CHARGER, &raw, &rx0, &rx1);
+	if (r)
+		return r;
+	mv = kk_m5a_hkadc_raw_to_mv(raw);
+	mc = kk_m5a_pa_mv_to_mc(mv);
+	if (mc <= -900000)
+		return -EIO;
+	*chip_mc = mc;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(kk_sensor_sarj_sicaklik);
+#else
+int kk_sensor_sarj_sicaklik(int *chip_mc)
+{
+	return -ENODEV;
+}
+EXPORT_SYMBOL_GPL(kk_sensor_sarj_sicaklik);
+#endif
+
+#ifdef CONFIG_KK_MODEM_M5A
 static ssize_t hkadc_m5a_show(struct device *dev, struct device_attribute *a, char *buf)
 {
 	struct kk_sensor *k = dev_get_drvdata(dev);

@@ -10,6 +10,7 @@
 #define KK_M5A_HKADC_H
 
 #define KK_M5A_HKADC_CH_PA0		4u
+#define KK_M5A_HKADC_CH_CHARGER		5u
 #define KK_M5A_HKADC_CH_ANT_BOARD	8u
 #define KK_M5A_HKADC_VREF_MV		1800
 #define KK_M5A_HKADC_MAX_RAW		4095
@@ -19,7 +20,8 @@
 
 static inline int kk_m5a_hkadc_kanal_izin(unsigned int ch)
 {
-	return ch == KK_M5A_HKADC_CH_PA0 || ch == KK_M5A_HKADC_CH_ANT_BOARD;
+	return ch == KK_M5A_HKADC_CH_PA0 || ch == KK_M5A_HKADC_CH_CHARGER ||
+	       ch == KK_M5A_HKADC_CH_ANT_BOARD;
 }
 
 static inline int kk_m5a_hkadc_raw_to_mv(int raw)

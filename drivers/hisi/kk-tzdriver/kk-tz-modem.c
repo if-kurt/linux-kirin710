@@ -532,3 +532,10 @@ ssize_t kk_tz_modem_show(char *buf)
 		n += sysfs_emit_at(buf, n, "%s\n", kk_sb_log[i]);
 	return n;
 }
+
+/* G181: CCPU bu acilista bir kez yuklendiyse dwc3 abb_oy AP bit0 kilidi etkinlesir */
+bool kk_tz_ccpu_yuklendi(void)
+{
+	return READ_ONCE(kk_sb_yukle_kullanildi);
+}
+EXPORT_SYMBOL_GPL(kk_tz_ccpu_yuklendi);

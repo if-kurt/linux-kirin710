@@ -99,7 +99,11 @@
 #define HWLOCK9_KAYMA		4
 #define HWLOCK_CMD		0x3
 #define HWLOCK_MS		1000
-#define KK_ABB_YAZMA_MAX	8	/* acilis basina */
+/* G181: CCPU bu acilista yuklendiyse bit0 birakilmaz (kk-tz-modem.c saglar; kapaliysa false) */
+bool __weak kk_tz_ccpu_yuklendi(void)
+{
+	return false;
+}
 
 struct kk_usb {
 	struct device *dev;
@@ -237,13 +241,13 @@ static DEVICE_ATTR_RO(dokum);
  * G115: TEK IZINLI YAZMA YOLU (abb_oy). Kilit -> 0x43C oku -> yalniz b0 -> yaz -> geri oku -> birak.
  * Kilit alinamazsa (1000 ms) hicbir SCTRL yazmasi yok. Donus: 0 / -ETIMEDOUT / -EIO (geri okuma tutmadi).
  */
-static int kk_abb_oy(struct kk_usb *k, bool ac, u32 *once, u32 *sonra)
+static int kk_abb_oy(struct kk_usb *k, bool ac, bool ccpu_yuklendi, u32 *once, u32 *sonra)
 {
 	const u32 cmd = HWLOCK_CMD << HWLOCK9_KAYMA;
 	ktime_t son = ktime_add_ms(ktime_get(), HWLOCK_MS);
 	unsigned long fl;
-	u32 st = 0, v = 0, y, deneme = 0;
-
+	u32 st = 0, v = 0, y = 0, deneme = 0;
+	bool yaz_gerek = false;
 	int kr = 0;
 
 	for (;;) {
@@ -253,8 +257,8 @@ static int kk_abb_oy(struct kk_usb *k, bool ac, u32 *once, u32 *sonra)
 		regmap_read(k->pctrl, HWLOCK9_DURUM, &st);
 		if (((st >> HWLOCK9_KAYMA) & 0xf) == HWLOCK_CMD) {
 			regmap_read(k->sctrl, SCTRL_ABB_OY, &v);
-			kr = kk_abb_oy_hesapla(v, ac, &y);
-			if (!kr && y != v)
+			kr = kk_abb_oy_hesapla(v, ac, ccpu_yuklendi, &y, &yaz_gerek);
+			if (!kr && yaz_gerek)
 				regmap_write(k->sctrl, SCTRL_ABB_OY, y);
 			regmap_read(k->sctrl, SCTRL_ABB_OY, sonra);
 			regmap_write(k->pctrl, HWLOCK9_BIRAK, cmd);
@@ -273,12 +277,19 @@ static int kk_abb_oy(struct kk_usb *k, bool ac, u32 *once, u32 *sonra)
 	k->abb_deneme_son = deneme;
 	*once = v;
 	if (kr) {
-		dev_err(k->dev, "kk: usb abb_oy: RED (SCTRL[0x43c]=0x%08x ac=%d -> 0 yasak; yazma yok)\n", v, ac);
+		dev_err(k->dev, "kk: usb abb_oy: RED (SCTRL[0x43c]=0x%08x ac=%d ccpu_kilit=%u; yazma yok)\n",
+			v, ac, ccpu_yuklendi);
 		return kr;
 	}
+	if (!yaz_gerek) {
+		dev_info(k->dev, "kk: usb abb_oy=%d zaten tutuyor (SCTRL[0x43c]=0x%08x; yeni yazma yok, toplam %u)\n",
+			 ac, *sonra, k->abb_yazma);
+		return 0;
+	}
+	k->abb_yazma++;
 	mdelay(1);	/* 4.9 prepare: unlock sonrasi mdelay(1) */
-	dev_info(k->dev, "kk: usb yaz abb_oy=%d SCTRL[0x43c] 0x%08x -> 0x%08x (geri okunan), kilit denemesi %u\n",
-		 ac, v, *sonra, deneme);
+	dev_info(k->dev, "kk: usb yaz abb_oy=%d SCTRL[0x43c] 0x%08x -> 0x%08x (geri okunan), yazma=%u kilit=%u\n",
+		 ac, v, *sonra, k->abb_yazma, deneme);
 	if (!!(*sonra & AP_ABB_EN) != ac)
 		return -EIO;
 	return 0;
@@ -287,34 +298,42 @@ static int kk_abb_oy(struct kk_usb *k, bool ac, u32 *once, u32 *sonra)
 static ssize_t abb_oy_show(struct device *d, struct device_attribute *a, char *b)
 {
 	struct kk_usb *k = dev_get_drvdata(d);
+	u32 p = 0;
 
-	return sysfs_emit(b, "abb43c=%08x yazma=%u/%u son=%d deneme=%u\n", rd(k->sctrl, SCTRL_ABB_OY),
-			  k->abb_yazma, KK_ABB_YAZMA_MAX, k->abb_son, k->abb_deneme_son);
+	if (k->pmic)
+		(void)regmap_read(k->pmic, PMIC_ABB192, &p);
+	return sysfs_emit(b, "abb43c=%08x yazma=%u ccpu_kilit=%u pmic37=%02x son=%d deneme=%u\n",
+			  rd(k->sctrl, SCTRL_ABB_OY), k->abb_yazma,
+			  kk_tz_ccpu_yuklendi() ? 1u : 0u, p & 0xffu,
+			  k->abb_son, k->abb_deneme_son);
 }
 
 static ssize_t abb_oy_store(struct device *d, struct device_attribute *a, const char *b, size_t n)
 {
 	struct kk_usb *k = dev_get_drvdata(d);
 	u32 p = 0, once = 0, sonra = 0;
-	bool ac;
+	bool ac, ccpu_yuklendi;
 	int r;
 
 	r = kstrtobool(b, &ac);
 	if (r)
 		return r;
 	mutex_lock(&k->abb_mtx);
-	if (k->abb_yazma >= KK_ABB_YAZMA_MAX) {
+	ccpu_yuklendi = kk_tz_ccpu_yuklendi();
+	if (!ac && ccpu_yuklendi) {
+		dev_err(k->dev, "kk: usb abb_oy: RED (CCPU yuklendi; bit0 birakilmaz, -EPERM)\n");
+		k->abb_son = -EPERM;
 		r = -EPERM;
 		goto cik;
 	}
 	/* 4.9 oy 1'de LPM3 oyu yoksa PMIC 0x37'yi acar; biz PMIC'e yazmayiz: yalniz saat zaten aciksa. */
 	if (ac && (!k->pmic || regmap_read(k->pmic, PMIC_ABB192, &p) || !(p & BIT(0)))) {
 		dev_err(k->dev, "kk: usb abb_oy: PMIC 0x37 b0 acik degil/okunamadi (%02x); oy 1 yazilmadi\n", p);
+		k->abb_son = -EIO;
 		r = -EIO;
 		goto cik;
 	}
-	k->abb_yazma++;
-	r = kk_abb_oy(k, ac, &once, &sonra);
+	r = kk_abb_oy(k, ac, ccpu_yuklendi, &once, &sonra);
 	k->abb_son = r;
 cik:
 	mutex_unlock(&k->abb_mtx);

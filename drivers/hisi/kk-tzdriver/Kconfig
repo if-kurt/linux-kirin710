@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# iTrustee TEE client (ported from the vendor 4.9 tzdriver).
+# Core cluster only: no RPMB / secure-storage agents, no TUI, no TEE log,
+# no ION. Nothing talks to the secure world until userspace writes the
+# start stages to /sys/kernel/kk_tz/asama.
+
+config KK_TZDRIVER
+	bool "iTrustee TEE client driver (staged start, no RPMB agents)"
+	depends on ARM64 && OF
+	select CRYPTO
+	select CRYPTO_SHA256
+	select CRYPTO_AES
+	select CRYPTO_CBC
+	select CRYPTO_HASH
+	select CRC32
+	default n
+	help
+	  Port of the HiSilicon iTrustee non-secure client (tc_ns_client).
+	  Probe allocates memory and creates the device and sysfs nodes but
+	  never issues an SMC. Each start stage (command buffer, secondary
+	  CPUs, mailbox, notify memory, threads) is triggered by writing the
+	  stage number to /sys/kernel/kk_tz/asama.
+
+	  The RPMB agent, secure storage agent, TUI, TEE logger and ION glue
+	  of the vendor driver are not built. The vendor caller check (hash
+	  of the daemon binary, SELinux context) is replaced by CAP_SYS_ADMIN
+	  plus a 0600 device node.
+
+	  Say N unless you are bringing up the TEE on a Kirin 710 board.
+
+config KK_MODEM_M4
+	bool "Kirin 710 Modem M-4 gated IPF64/PSAM64 ring setup (test image only)"
+	depends on ARM64
+	default n
+	help
+	  Gated AP-side IPF64/PSAM64 DMA ring setup and clean rollback for
+	  Kirin 710 modem M-4 testing. Performs zero hardware writes at boot;
+	  all actions are triggered explicitly via sysfs and checked against a
+	  compiled register/DDR allow-list. Keep N in daily images.
+
+config KK_MODEM_M4B
+	bool "Kirin 710 Modem M-4b gated TX/RX (CH0_BDQ_WPTR/CH1_RDQ_RPTR) and rmnet0"
+	depends on KK_MODEM_M4 && NET
+	default n
+	help
+	  Adds gated AP UL BD TX (CH0_BDQ_WPTR, capped per session), DL RD
+	  consumption (CH1_RDQ_RPTR, INT_STATE W1C), and an opt-in raw-IPv4
+	  rmnet0 net_device on top of Modem M-4a. Zero writes and no netdev at
+	  boot. Keep N in daily images.
+
+config KK_MODEM_M4_SAHTE
+	bool "QEMU in-memory fake IPF64/PSAM64 backend for Modem M-4 self-test"
+	depends on KK_MODEM_M4
+	default n
+	help
+	  Replaces CRG/IPF/PSAM/DDR MMIO with in-memory register arrays seeded
+	  with M-3 CCPU values for QEMU desk verification. Never enable on the
+	  real device.
+
+config KK_MODEM_M5A
+	bool "Kirin 710 Modem M-5a zero-TX antenna/PA telemetry gate (test image only)"
+	depends on KK_TZDRIVER
+	default n
+	help
+	  Adds byte-exact allow-listed zero-TX VOS messages (PHONE_MODE_SET
+	  TXOFF=2 and MINI=0 only, ANTSTATE 0x1006, CHIPTEMP 0x0098) and
+	  read-only LPM3 HKADC ch4 (pa_0 NTC) / ch8 (antenna_board_adc)
+	  telemetry. PHONE_MODE_SET FULL, ATTACH, and CALL_ORIG are NOT
+	  compiled in and are rejected. Keep N in daily images.
+
+config KK_MODEM_M5A2
+	bool "Kirin 710 Modem M-5a2 SIM-less FULL passive-camp RX gate (test image only)"
+	depends on KK_TZDRIVER && KK_MODEM_M5A
+	default n
+	help
+	  Adds byte-exact allow-listed SIM-less FULL (PhMode=1, 120s deadman
+	  auto-MINI) and SYSINFOEX_QRY_REQ (0x106B) for passive RX antenna
+	  measurement (CERSSI asRsrpRx[0..3]). ATTACH, CALL_ORIG, REG_STATE,
+	  and FT test mode remain blocked. Keep N in daily images.
+
+config KK_MODEM_RFILE_RAM
+	bool "Kirin 710 Modem RAM-RFILE ICC bridge (test image only)"
+	depends on KK_TZDRIVER && KK_MODEM_M5A2
+	default n
+	help
+	  Exposes gated binary sysfs endpoints (icc_rfile_al / icc_rfile_cnf)
+	  so a userspace RAM-only RFILE proxy can serve read-only RAM copies
+	  (modem_secure/mnvm2:0/modem_fw) and a volatile tmpfs scratch area
+	  without ever mounting or writing real modem partitions. Keep N in
+	  daily images.
+
+config KK_MODEM_M5B
+	bool "Kirin 710 Modem M-5b SIM 4G LTE + DSM PDP + rmnet0 data path (test image only)"
+	depends on KK_TZDRIVER && KK_MODEM_M4B && KK_MODEM_RFILE_RAM
+	default n
+	help
+	  Adds byte-exact allow-listed LTE-only SYSCFGEX (0x1006), PS ATTACH
+	  (0x1098), DSM CALL_ORIG (0x0051) / CALL_END (0x0052) with 10-minute
+	  deadman auto-MINI, plus cyclic TX/RX ADQ refill and 50 MB hard cap
+	  on rmnet0. Voice, SMS TX, USSD, PIN write, and emergency calls remain
+	  blocked. Keep N in daily images.

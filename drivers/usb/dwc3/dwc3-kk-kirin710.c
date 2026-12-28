@@ -19,6 +19,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -28,6 +29,7 @@
 #include <linux/regmap.h>
 #include <linux/spmi.h>
 #include "../../misc/kk-faz4.h"
+#include "kk-abb-oy-karar.h"
 
 /* PERI CRG (fff35000) */
 #define CRG_PEREN0		0x000
@@ -69,12 +71,46 @@
 
 #define PMIC_ABB192		0x37	/* clk_abb_192 kapısı (yalnız okunur) */
 
+/*
+ * G114 d1: PMCTRL (4.9 DT peri_dvfs@0xfff31000) PERI gerilim oyu, 4.9 hisi_peri_dvfs_volt.c:144/261/272 okumalari
+ * (perivolt-poll-lpmcu 0x350 = PERI_CTRL4: VDD b28-29, acik/kapali b30-31; perivolt-poll-reg 0x354). Yalniz okuma.
+ */
+#define PMCTRL_TABAN		0xfff31000
+#define PMCTRL_PERI_CTRL4	0x350
+#define PMCTRL_PERI_OY		0x354
+
+/*
+ * G115 B1: AP ABB oyu. 4.9 clk-kirin-common.c:261-329 (hi3xxx_multicore_abb_clkgate_prepare/unprepare):
+ * hwspinlock 9 altinda SCTRL SCBAKDATA12 (0x43C, kirin710 soc_sctrl_interface.h:144) b0 AP_ABB_EN,
+ * b1 LPM3_ABB_EN (clk-kirin-common.c:65-66). 4.9'da bu yolu clk_usb_tcxo_en'in ebeveyni clk_abb_192
+ * (DT clk_abb_192 hwspinlock-id = 9) acar; ana hat bunu yapmiyordu (G114: ONOFF'tan ~70 sn sonra 0x37 kapaniyor).
+ * hwspinlock: DT "hisilicon,hwspinlock" register-width 32, bits-per-single 4, offset[1] = 0x40c, taban PCTRL
+ * (hisi_hwspinlock.c:110-166); kilit 9 = grup 1, grup ici 1 -> kayma 4. LOCK_CMD = (MASTER_ID 1 << 1) | 1 = 3
+ * (:36-37). trylock: [0x40c] <- 3<<4, sonra (([0x414] >> 4) & 0xf) == 3 (:59-66). unlock: [0x410] <- 3<<4 (:76).
+ * Zaman asimi 1000 ms (CLK_HWLOCK_TIMEOUT :60), relax ndelay(50) (:85).
+ * Farklar: PMIC'e yazma yok (oy 1 yalniz 0x37 b0 = 1 iken; oy 0 PMIC'i kapatmaz). Her deneme kesmeler kapali
+ * (kritik bolum mikrosaniye). Kilit blogunun baska yazmaci okunmaz.
+ */
+#define SCTRL_ABB_OY		0x43c
+#define AP_ABB_EN		BIT(0)
+#define HWLOCK9_KILIT		0x40c
+#define HWLOCK9_BIRAK		0x410
+#define HWLOCK9_DURUM		0x414
+#define HWLOCK9_KAYMA		4
+#define HWLOCK_CMD		0x3
+#define HWLOCK_MS		1000
+#define KK_ABB_YAZMA_MAX	8	/* acilis basina */
+
 struct kk_usb {
 	struct device *dev;
 	void __iomem *otg;
 	struct regmap *crg, *pctrl, *sctrl, *pmic;
 	struct mutex bc_kilit;
+	void __iomem *pmctrl;	/* G114 d1: yalniz okuma */
 	u32 eye;
+	struct mutex abb_mtx;	/* G115: abb_oy */
+	u32 abb_yazma, abb_deneme_son;
+	int abb_son;
 };
 
 static u32 rd(struct regmap *m, u32 off)
@@ -164,6 +200,127 @@ static void kk_dump(struct kk_usb *k, const char *ne)
 			 readl(k->otg + off), readl(k->otg + off + 4),
 			 readl(k->otg + off + 8), readl(k->otg + off + 12));
 }
+
+/*
+ * G114 d1: "dokum" (yalniz okuma) = kk_dump'in calisma anindaki tek satirlik hali + PMCTRL PERI oyu.
+ * Yazma yok; otg_bc yalniz kk_otg_okunur() ise okunur.
+ */
+static ssize_t dokum_show(struct device *d, struct device_attribute *a, char *b)
+{
+	struct kk_usb *k = dev_get_drvdata(d);
+	u32 v = 0, off;
+	int r = -ENODEV, n;
+
+	if (k->pmic)
+		r = regmap_read(k->pmic, PMIC_ABB192, &v);
+	n = sysfs_emit(b, "sc=%08x crg en=%08x st=%08x rst=%08x iso=%08x adiv=%08x pctrl c3=%08x c24=%08x pmic37=%02x/%d",
+		       rd(k->sctrl, SCTRL_SCDEEPSLEEPED), rd(k->crg, 0x008), rd(k->crg, CRG_PERSTAT0),
+		       rd(k->crg, CRG_PERRSTSTAT0), rd(k->crg, CRG_ISOSTAT), rd(k->crg, CRG_AUTODIV),
+		       rd(k->pctrl, PCTRL_PERI_CTRL3), rd(k->pctrl, PCTRL_PERI_CTRL24), v, r);
+	if (k->pmctrl)
+		n += sysfs_emit_at(b, n, " pm350=%08x pm354=%08x", readl(k->pmctrl + PMCTRL_PERI_CTRL4),
+				   readl(k->pmctrl + PMCTRL_PERI_OY));
+	n += sysfs_emit_at(b, n, " abb43c=%08x", rd(k->sctrl, SCTRL_ABB_OY));	/* G115: kilitsiz yalniz okuma */
+	if (kk_otg_okunur(k)) {
+		n += sysfs_emit_at(b, n, " otg");
+		for (off = 0; off < OTG_DUMP_END; off += 4)
+			n += sysfs_emit_at(b, n, " %08x", readl(k->otg + off));
+	} else {
+		n += sysfs_emit_at(b, n, " otg=okunmadi");
+	}
+	n += sysfs_emit_at(b, n, "\n");
+	return n;
+}
+static DEVICE_ATTR_RO(dokum);
+
+/*
+ * G115: TEK IZINLI YAZMA YOLU (abb_oy). Kilit -> 0x43C oku -> yalniz b0 -> yaz -> geri oku -> birak.
+ * Kilit alinamazsa (1000 ms) hicbir SCTRL yazmasi yok. Donus: 0 / -ETIMEDOUT / -EIO (geri okuma tutmadi).
+ */
+static int kk_abb_oy(struct kk_usb *k, bool ac, u32 *once, u32 *sonra)
+{
+	const u32 cmd = HWLOCK_CMD << HWLOCK9_KAYMA;
+	ktime_t son = ktime_add_ms(ktime_get(), HWLOCK_MS);
+	unsigned long fl;
+	u32 st = 0, v = 0, y, deneme = 0;
+
+	int kr = 0;
+
+	for (;;) {
+		deneme++;
+		local_irq_save(fl);
+		regmap_write(k->pctrl, HWLOCK9_KILIT, cmd);
+		regmap_read(k->pctrl, HWLOCK9_DURUM, &st);
+		if (((st >> HWLOCK9_KAYMA) & 0xf) == HWLOCK_CMD) {
+			regmap_read(k->sctrl, SCTRL_ABB_OY, &v);
+			kr = kk_abb_oy_hesapla(v, ac, &y);
+			if (!kr && y != v)
+				regmap_write(k->sctrl, SCTRL_ABB_OY, y);
+			regmap_read(k->sctrl, SCTRL_ABB_OY, sonra);
+			regmap_write(k->pctrl, HWLOCK9_BIRAK, cmd);
+			local_irq_restore(fl);
+			break;
+		}
+		local_irq_restore(fl);
+		if (ktime_after(ktime_get(), son)) {
+			k->abb_deneme_son = deneme;
+			dev_err(k->dev, "kk: usb abb_oy: hwspinlock 9 %u ms alinamadi (%u deneme, durum b4-7=%x); yazma yok\n",
+				HWLOCK_MS, deneme, (st >> HWLOCK9_KAYMA) & 0xf);
+			return -ETIMEDOUT;
+		}
+		ndelay(50);
+	}
+	k->abb_deneme_son = deneme;
+	*once = v;
+	if (kr) {
+		dev_err(k->dev, "kk: usb abb_oy: RED (SCTRL[0x43c]=0x%08x ac=%d -> 0 yasak; yazma yok)\n", v, ac);
+		return kr;
+	}
+	mdelay(1);	/* 4.9 prepare: unlock sonrasi mdelay(1) */
+	dev_info(k->dev, "kk: usb yaz abb_oy=%d SCTRL[0x43c] 0x%08x -> 0x%08x (geri okunan), kilit denemesi %u\n",
+		 ac, v, *sonra, deneme);
+	if (!!(*sonra & AP_ABB_EN) != ac)
+		return -EIO;
+	return 0;
+}
+
+static ssize_t abb_oy_show(struct device *d, struct device_attribute *a, char *b)
+{
+	struct kk_usb *k = dev_get_drvdata(d);
+
+	return sysfs_emit(b, "abb43c=%08x yazma=%u/%u son=%d deneme=%u\n", rd(k->sctrl, SCTRL_ABB_OY),
+			  k->abb_yazma, KK_ABB_YAZMA_MAX, k->abb_son, k->abb_deneme_son);
+}
+
+static ssize_t abb_oy_store(struct device *d, struct device_attribute *a, const char *b, size_t n)
+{
+	struct kk_usb *k = dev_get_drvdata(d);
+	u32 p = 0, once = 0, sonra = 0;
+	bool ac;
+	int r;
+
+	r = kstrtobool(b, &ac);
+	if (r)
+		return r;
+	mutex_lock(&k->abb_mtx);
+	if (k->abb_yazma >= KK_ABB_YAZMA_MAX) {
+		r = -EPERM;
+		goto cik;
+	}
+	/* 4.9 oy 1'de LPM3 oyu yoksa PMIC 0x37'yi acar; biz PMIC'e yazmayiz: yalniz saat zaten aciksa. */
+	if (ac && (!k->pmic || regmap_read(k->pmic, PMIC_ABB192, &p) || !(p & BIT(0)))) {
+		dev_err(k->dev, "kk: usb abb_oy: PMIC 0x37 b0 acik degil/okunamadi (%02x); oy 1 yazilmadi\n", p);
+		r = -EIO;
+		goto cik;
+	}
+	k->abb_yazma++;
+	r = kk_abb_oy(k, ac, &once, &sonra);
+	k->abb_son = r;
+cik:
+	mutex_unlock(&k->abb_mtx);
+	return r ? r : n;
+}
+static DEVICE_ATTR_RW(abb_oy);
 
 /* 4.9 dwc3_release() + set_usb2_eye_diagram_param() (cihaz modu), aynı sıra ve beklemeler. */
 static int kk_usb_release(struct kk_usb *k)
@@ -345,6 +502,8 @@ static int kk_usb_probe(struct platform_device *pdev)
 		of_node_put(pn);
 	}
 
+	k->pmctrl = devm_ioremap(dev, PMCTRL_TABAN, 0x1000);	/* G114 d1: yalniz okuma, request_mem_region yok */
+	platform_set_drvdata(pdev, k);
 	kk_dump(k, "probe, degisiklik oncesi");
 	ret = kk_usb_release(k);
 	kk_dump(k, "release sonrasi");
@@ -356,6 +515,12 @@ static int kk_usb_probe(struct platform_device *pdev)
 	kk_usb_bc_calistir(k);
 	kk_faz4_bc_kaydet(kk_usb_bc_calistir, k);
 	kk_faz4_vbus_kaydet(kk_usb_vbus_ayarla, k);
+
+	if (device_create_file(dev, &dev_attr_dokum))	/* G114 d1 */
+		dev_warn(dev, "kk: usb: dokum dosyasi olusturulamadi\n");
+	mutex_init(&k->abb_mtx);
+	if (device_create_file(dev, &dev_attr_abb_oy))	/* G115 */
+		dev_warn(dev, "kk: usb: abb_oy dosyasi olusturulamadi\n");
 
 	ret = of_platform_populate(np, NULL, NULL, dev);
 	if (ret) {

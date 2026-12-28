@@ -53,6 +53,10 @@ enum { KK_M3C_S_VERI_IZIN, KK_M3C_S_VERI_RED, KK_M3C_S_EAPOL, KK_M3C_S_DHCP, KK_
 #endif
 #endif
 #endif
+#ifdef CONFIG_KK_HI1102_M3C_AP
+       /* G179 M-6 yedek router AP kipi sayaclari */
+       KK_M3C_S_AP_AC, KK_M3C_S_AP_KAPA, KK_M3C_S_AP_RED, KK_M3C_S_AP_MGMT, KK_M3C_S_AP_VERI,
+#endif
        KK_M3C_S_SAYI };
 void kk_m3c_say(int i);
 int kk_m3c_sayac_yaz(char *b, int boy);
@@ -102,6 +106,13 @@ int kk_m3c_ayrilma_bildirimi(void);	/* surucu ayrilma bildirdi: 1 = yerel (bizim
 /* HCC kapisi: 1 = bayat veri cercevesi (eski BSSID, pencere ici; sayilir, hiz sinirli kayit) -> dusur, DUR yok */
 int kk_m3c_bayat_veri(const unsigned char *a1, const unsigned char *a2);
 extern const char kk_m3c_dusur_neden[];	/* kk_m3c_tx_izinli bu isaretciyi donerse: DUSUR (RED/DUR degil) */
+#ifdef CONFIG_KK_HI1102_M3C_AP
+#define KK_M3C_AP_MAX_STA	5
+extern int kk_m3c_ap_ac;		/* G179: AP anahtari (0600, varsayilan 0 = kapali) */
+void kk_m3c_ap_durum_ayarla(int aktif);
+int  kk_m3c_ap_aktif(void);
+int  kk_m3c_kendi_mac_mi(const unsigned char *a);
+#endif
 const char *kk_m3c_l3_izinli(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, int *sinif);
 const char *kk_m3c_l3_izinli_dst(unsigned int tur, const unsigned char *l3, unsigned int n, const unsigned char *src, const unsigned char *dst, int *sinif);
 int kk_m3c_veri_suz(struct sk_buff *skb, struct net_device *dev);

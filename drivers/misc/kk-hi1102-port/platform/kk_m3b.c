@@ -293,6 +293,25 @@ static int kk_m3c_p2p_dinle_yaz(const char *v, const struct kernel_param *kp)
 static const struct kernel_param_ops kk_m3c_p2p_dinle_ops = { .set = kk_m3c_p2p_dinle_yaz, .get = param_get_int };
 core_param_cb(kk_m3c_p2p_dinle, &kk_m3c_p2p_dinle_ops, &kk_m3c_p2p_dinle, 0644);
 #endif
+#ifdef CONFIG_KK_HI1102_M3C_AP
+/*
+ * G179 M-6 yedek router AP kapisi: varsayilan 0 (KAPALI). Yalniz root (0600) Modem modu icin acar.
+ * 0 iken AP acma/degistirme cfg80211 ve HCC TX yollari -EPERM ile reddedilir; kapanis/STA'ya donus izinli kalir.
+ */
+int kk_m3c_ap_ac;
+static int kk_m3c_ap_ac_yaz(const char *v, const struct kernel_param *kp)
+{
+	int n, r = kstrtoint(v, 0, &n);
+
+	if (r || n < 0 || n > 1)
+		return -EINVAL;
+	WRITE_ONCE(*(int *)kp->arg, n);
+	pr_info("kk: m3c: ap: yedek router AP kapisi %s\n", n ? "ACIK" : "KAPALI");
+	return 0;
+}
+static const struct kernel_param_ops kk_m3c_ap_ac_ops = { .set = kk_m3c_ap_ac_yaz, .get = param_get_int };
+core_param_cb(kk_m3c_ap_ac, &kk_m3c_ap_ac_ops, &kk_m3c_ap_ac, 0600);
+#endif
 #endif
 #include "kk_m3b_tx_liste.h"
 #ifdef CONFIG_KK_HI1102_M3C

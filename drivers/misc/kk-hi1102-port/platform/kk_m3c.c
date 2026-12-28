@@ -81,6 +81,10 @@ static const char *const kk_m3c_sayac_ad[KK_M3C_S_SAYI] = {
 #endif
 #endif
 #endif
+#ifdef CONFIG_KK_HI1102_M3C_AP
+	[KK_M3C_S_AP_AC] = "ap_ac", [KK_M3C_S_AP_KAPA] = "ap_kapa",
+	[KK_M3C_S_AP_RED] = "ap_red", [KK_M3C_S_AP_MGMT] = "ap_mgmt", [KK_M3C_S_AP_VERI] = "ap_veri",
+#endif
 };
 
 void kk_m3c_say(int i)
@@ -268,6 +272,31 @@ int kk_m3c_bssid_mi(const unsigned char *a)
 	spin_unlock_irqrestore(&kk_m3c_kilit, f);
 	return r;
 }
+
+#ifdef CONFIG_KK_HI1102_M3C_AP
+static atomic_t kk_ap_aktif = ATOMIC_INIT(0);
+
+void kk_m3c_ap_durum_ayarla(int aktif)
+{
+	atomic_set(&kk_ap_aktif, aktif ? 1 : 0);
+}
+
+int kk_m3c_ap_aktif(void)
+{
+	return atomic_read(&kk_ap_aktif);
+}
+
+int kk_m3c_kendi_mac_mi(const unsigned char *a)
+{
+	unsigned long f;
+	int r;
+
+	spin_lock_irqsave(&kk_m3c_kilit, f);
+	r = kk_kendi_var && a && ether_addr_equal(a, kk_kendi);
+	spin_unlock_irqrestore(&kk_m3c_kilit, f);
+	return r;
+}
+#endif
 
 #ifdef CONFIG_KK_HI1102_M3C_P2P
 static atomic_t kk_p2p_vap = ATOMIC_INIT(-1);
@@ -615,7 +644,7 @@ static bool kk_wlan_ip_al(unsigned char out[4])
 }
 #endif
 
-/* genis kip: NULL = izin. Kaynak = wlan0'in kendi IPv4'u; hedef unicast (coklu nokta / yayin / sifir ag / loopback degil) */
+/* genis kip: NULL = izin. Kaynak = wlan0'in kendi IPv4'u (veya AP router kipinde hedef AP alt agindayken yonlendirilen unicast); hedef unicast */
 static const char *kk_genis_unicast(const struct iphdr *ip, int *red)
 {
 	if (ipv4_is_multicast(ip->daddr) || ipv4_is_lbcast(ip->daddr) || (ip->daddr & htonl(0xff000000)) == 0 || ipv4_is_loopback(ip->daddr) ||
@@ -623,6 +652,16 @@ static const char *kk_genis_unicast(const struct iphdr *ip, int *red)
 		*red = KK_M3C_S_RED_HEDEF;
 		return "IPv4 hedef unicast degil (genis kip)";
 	}
+#ifdef CONFIG_KK_HI1102_M3C_AP
+	if (READ_ONCE(kk_m3c_ap_ac) && kk_m3c_ap_aktif() && kk_alt_agda(ip->daddr)) {
+		if (ipv4_is_multicast(ip->saddr) || ipv4_is_lbcast(ip->saddr) ||
+		    (ip->saddr & htonl(0xff000000)) == 0 || ipv4_is_loopback(ip->saddr)) {
+			*red = KK_M3C_S_RED_KAYNAK;
+			return "IPv4 kaynak AP router icin gecersiz";
+		}
+		return NULL;
+	}
+#endif
 	if (!kk_adres_bu(ip->saddr, false)) {
 		*red = KK_M3C_S_RED_KAYNAK;
 		return "IPv4 kaynak wlan0 adresi degil (genis kip)";
@@ -679,6 +718,11 @@ static const char *kk_l3_karar(unsigned int tur, const unsigned char *l3, unsign
 			if (n < ihl + 8) { *red = KK_M3C_S_RED_KISA; return "UDP kisa"; }
 			if (u->source == htons(68) && u->dest == htons(67))
 				return NULL;
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			if (READ_ONCE(kk_m3c_ap_ac) && kk_m3c_ap_aktif() &&
+			    u->source == htons(67) && u->dest == htons(68))
+				return NULL;
+#endif
 #ifdef CONFIG_KK_HI1102_M3C_MICE_MDNS
 			if (kk_m3c_l3_genis && u->source == htons(KK_MICE_MDNS_PORT) &&
 			    u->dest == htons(KK_MICE_MDNS_PORT) && ip->daddr == htonl(0xe00000fb)) {

@@ -245,6 +245,22 @@ OAL_STATIC oal_void  hmac_ap_rx_auth_req(hmac_vap_stru *pst_hmac_vap, oal_netbuf
         OAM_ERROR_LOG3(0, OAM_SF_AUTH, "{hmac_ap_rx_auth_req::param null, %d %d %d.}", pst_hmac_vap, pst_auth_req, pst_mgmt_rx_event);
         return;
     }
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    if (pst_hmac_vap->st_vap_base_info.en_vap_mode == WLAN_VAP_MODE_BSS_AP)
+    {
+        oal_uint8  auc_sa[WLAN_MAC_ADDR_LEN] = {0};
+        oal_uint16 us_uid = 0;
+
+        mac_get_address2(oal_netbuf_header(pst_auth_req), auc_sa);
+        if (OAL_SUCC != mac_vap_find_user_by_macaddr(&pst_hmac_vap->st_vap_base_info, auc_sa, &us_uid) &&
+            pst_hmac_vap->st_vap_base_info.us_user_nums >= KK_M3C_AP_MAX_STA)
+        {
+            OAM_WARNING_LOG1(pst_hmac_vap->st_vap_base_info.uc_vap_id, OAM_SF_AUTH,
+                             "{hmac_ap_rx_auth_req::kk ap max sta %u reached; drop auth.}", KK_M3C_AP_MAX_STA);
+            return;
+        }
+    }
+#endif
     puc_chtxt         = pst_mgmt_rx_event->puc_chtxt;
 
     /* AP??????STA?????????????????????????????????? */

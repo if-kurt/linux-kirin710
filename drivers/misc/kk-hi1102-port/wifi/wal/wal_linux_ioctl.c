@@ -3631,6 +3631,7 @@ oal_int32 wal_netdev_stop_ap(oal_net_device_stru *pst_net_dev)
     pst_net_dev->ieee80211_ptr->iftype = NL80211_IFTYPE_STATION;
 
 #if (_PRE_MULTI_CORE_MODE_OFFLOAD_DMAC == _PRE_MULTI_CORE_MODE)&&(_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)
+#ifndef CONFIG_KK_HI1102_M3B
     /* aput???? */
     wal_set_power_mgmt_on(OAL_TRUE);
     l_ret = wal_set_power_on(pst_net_dev, OAL_FALSE);
@@ -3639,6 +3640,7 @@ oal_int32 wal_netdev_stop_ap(oal_net_device_stru *pst_net_dev)
         OAM_ERROR_LOG1(0, OAM_SF_CFG, "{wal_netdev_stop_ap::wal_set_power_on fail [%d]!}", l_ret);
         return l_ret;
     }
+#endif
 #endif /* #if (_PRE_MULTI_CORE_MODE_OFFLOAD_DMAC == _PRE_MULTI_CORE_MODE)&&(_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION) */
     return OAL_SUCC;
 

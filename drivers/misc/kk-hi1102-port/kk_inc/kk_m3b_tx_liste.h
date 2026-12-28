@@ -150,6 +150,16 @@ static inline int kk_p2p_sosyal_kanal(unsigned int ch) { return ch == 1 || ch ==
 #include "kk_p2p_e1b.h"
 #endif
 #endif
+#ifdef CONFIG_KK_HI1102_M3C_AP
+static inline int kk_ap_kanal_izinli(unsigned int band, unsigned int ch)
+{
+	if (band == 0)
+		return ch >= 1 && ch <= 13;
+	if (band == 1)
+		return ch == 36 || ch == 40 || ch == 44 || ch == 48;
+	return 0;
+}
+#endif
 extern int kk_m3c_5g;	/* G75 W3: kk_m3b.c (0/1/2) */
 
 static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsigned char *b, unsigned int ul, const char **sinif, int *gizli)
@@ -161,8 +171,53 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 #endif
 
 	switch (id) {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+	case 5:		/* SSID: AP kipi */
+		*sinif = "ap: cfg 5 SSID"; *gizli = 1;
+		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+			return "ap SSID kapali";
+		return (ul >= 4 && ul <= 40) ? NULL : "ap SSID boy";
+	case 6:		/* BEACON_INTERVAL */
+	case 7:		/* DTIM_PERIOD */
+	case 80:	/* SHORTGI */
+	case 82:	/* CURRENT_CHANEL */
+	case 105:	/* MODE */
+	case 108:	/* PROT_MODE */
+	case 538:	/* SET_MAX_USER */
+		*sinif = "ap: cfg param";
+		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+			return "ap cfg param kapali";
+		if (id == 538 && (ul < 1 || b[0] > KK_M3C_AP_MAX_STA))
+			return "ap SET_MAX_USER > 5";
+		return NULL;
+	case 208:	/* KICK_USER: AP kapanisinda da izinli */
+		*sinif = "ap: cfg 208 KICK_USER"; *gizli = 1;
+		if (!kk_m3c_ap_aktif())
+			return "ap KICK_USER AP aktif degil";
+		return ul == 8 ? NULL : "ap KICK_USER boy";
+	case 292:	/* CFG80211_SET_CHANNEL: {band, bw, ch, rsv} = 4 B, yalniz DFS disi TR */
+		*sinif = "ap: cfg 292 SET_CHANNEL";
+		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+			return "ap SET_CHANNEL kapali";
+		if (ul != 4)
+			return "ap SET_CHANNEL boy 4 degil";
+		return kk_ap_kanal_izinli(b[0], b[2]) ? NULL : "ap SET_CHANNEL DFS/TR disi kanal";
+	case 295:	/* CFG80211_CONFIG_BEACON */
+		*sinif = "ap: cfg 295 CONFIG_BEACON"; *gizli = 1;
+		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+			return "ap CONFIG_BEACON kapali";
+		return ul >= 16 ? NULL : "ap CONFIG_BEACON kisa";
+#endif
 #ifdef CONFIG_KK_HI1102_M3C_P2P
-	case 100:	/* ADD_VAP: STA + P2P_DEV(2), en cok 1 P2P VAP, dinleme acikken */
+	case 100:	/* ADD_VAP: STA + P2P_DEV(2) veya G179 AP(2) + p2p 0 */
+#ifdef CONFIG_KK_HI1102_M3C_AP
+		if (ul == 24 && b[0] == 2 && b[5] == 0) {
+			*sinif = "ap: cfg 100 ADD_VAP(AP)";
+			if (!READ_ONCE(kk_m3c_ap_ac))
+				return "ap ADD_VAP kapali";
+			return NULL;
+		}
+#endif
 		*sinif = "p2p: cfg 100 ADD_VAP";
 		if (ul != 24) return "p2p ADD_VAP boy 24 degil";
 		if (b[0] != 1) return "p2p ADD_VAP STA degil";
@@ -220,6 +275,10 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 		}
 #endif
 		*sinif = "cfg 115 VAP_STATE_SYN";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+		if (ul == 1 && (b[0] == 2 || b[0] == 3) && kk_m3c_ap_aktif())
+			return NULL;
+#endif
 		return (ul == 1 && (b[0] == 0 || b[0] == 1 || (b[0] >= 4 && b[0] <= 11))) ? NULL : "VAP_STATE_SYN (0,1,4-11 disi)";
 	case 314:	/* SET_WPS_P2P_IE: 1 PROBE_REQ (pasifte etkisiz), 3 ASSOC_REQ (wpa_s IE'leri: RSN/ext cap) */
 		*sinif = "cfg 314 APP_IE"; *gizli = 1;
@@ -241,7 +300,11 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 			return kk_p2p_e1b_app_ie_dogrula(b + 8, ie_len);
 		}
 #endif
-		return (ul >= 8 && (b[4] == 1 || b[4] == 3)) ? NULL : "SET_WPS_P2P_IE tip (1/3 disi)";
+		return (ul >= 8 && (b[4] == 1 || b[4] == 3
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			|| (READ_ONCE(kk_m3c_ap_ac) && kk_m3c_ap_aktif() && (b[4] == 0 || b[4] == 2 || b[4] == 4))
+#endif
+		)) ? NULL : "SET_WPS_P2P_IE tip (1/3 disi)";
 	case 484:	/* CONNECT_REQ: 4.9 düzeni 44 B; WEP yok, MFP yok, WPS yok, 11R dolgusu 0; auth OPEN(0)/AUTOMATIC(8) */
 		*sinif = "cfg 484 CONNECT_REQ"; *gizli = 1;
 		if (ul != 44) return "CONNECT_REQ boy 44 (4.9 duzeni) degil";
@@ -260,7 +323,14 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 		if (sifre == KK_SIFRE_CCMP && kk_u32(b + 56) == 16) ;
 		else if (sifre == KK_SIFRE_TKIP && !b[1] && kk_u32(b + 56) == 32) ;
 		else return "ADD_KEY sifre (ikili CCMP / grup CCMP-TKIP) disi";
-		if (b[1] && !kk_m3c_bssid_mi(b + 2)) return "ADD_KEY ikili adres onayli BSSID degil";
+		if (b[1] && !kk_m3c_bssid_mi(b + 2)) {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			if (READ_ONCE(kk_m3c_ap_ac) && kk_m3c_ap_aktif() &&
+			    sifre == KK_SIFRE_CCMP && !(b[2] & 1))
+				return NULL;
+#endif
+			return "ADD_KEY ikili adres onayli BSSID degil";
+		}
 		return NULL;
 	case 121:	/* DEFAULT_KEY */
 		*sinif = "cfg 121 DEFAULT_KEY";
@@ -271,6 +341,10 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 	case 2004:	/* INIT_SECURTIY_PORT {mac[6], rsv[2]} — AP adresi içerir */
 		*sinif = "cfg 2004 INIT_SECURITY_PORT"; *gizli = 1;
 		if (ul != 8) return "INIT_SECURITY_PORT boy";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+		if (READ_ONCE(kk_m3c_ap_ac) && kk_m3c_ap_aktif() && !(b[0] & 1))
+			return NULL;
+#endif
 		return kk_m3c_bssid_mi(b) ? NULL : "INIT_SECURITY_PORT adres onayli BSSID degil";
 	case 483:	/* G83 QUERY_STATION_STATS: dmac_query_request_event {query_event, sta_addr[6]} = 7 B; salt okuma sorgusu
 			   (dmac yalniz sayac + TX hiz okur, yanit DMAC_TO_HMAC_SYN_CFG 483). Yalniz STATION_INFO (1) + onayli BSSID. */
@@ -400,10 +474,42 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			*sinif = "MGMT";
 			if (d[KK_M3C_FC + 1] & 0x03) return "MGMT ToDS/FromDS";
 			switch (fc) {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			case 0x10: /* ASSOC_RSP */
+			case 0x30: /* REASSOC_RSP */
+				if (kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac)) {
+					*sinif = "ap: MGMT RSP";
+					if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A2) || !kk_m3c_kendi_mac_mi(d + KK_M3C_A3))
+						return "ap MGMT SA/BSSID kendi MAC degil";
+					kk_m3c_say(KK_M3C_S_AP_MGMT);
+					return NULL;
+				}
+				return "MGMT ASSOC/REASSOC_RSP AP kapali";
+#ifndef CONFIG_KK_HI1102_M3C_P2P_E1B
+			case 0x50: /* PROBE_RSP (AP SME) */
+				if (kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac)) {
+					*sinif = "ap: MGMT PROBE_RSP";
+					if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A2) || !kk_m3c_kendi_mac_mi(d + KK_M3C_A3))
+						return "ap PROBE_RSP SA/BSSID kendi MAC degil";
+					kk_m3c_say(KK_M3C_S_AP_MGMT);
+					return NULL;
+				}
+				return "MGMT PROBE_RSP AP kapali";
+#endif
+#endif
 			case 0xb0:
 				*sinif = "MGMT AUTH";
 				if (gl < 6) return "AUTH kisa";
 				if (kk_u16(g) != 0) return "AUTH algoritma acik sistem degil";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+				if (kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac) && kk_u16(g + 2) == 2) {
+					*sinif = "ap: MGMT AUTH_RSP";
+					if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A2) || !kk_m3c_kendi_mac_mi(d + KK_M3C_A3))
+						return "ap AUTH_RSP SA/BSSID kendi MAC degil";
+					kk_m3c_say(KK_M3C_S_AP_MGMT);
+					return NULL;
+				}
+#endif
 				if (kk_u16(g + 2) != 1) return "AUTH sira 1 degil";
 				break;
 			case 0x00: *sinif = "MGMT ASSOC_REQ"; break;	/* gövdede SSID IE */
@@ -414,6 +520,15 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			/* G135 E1b (onayli): yalniz dinle=1 penceresinde, P2P VAP, aktif ROC ch 1/6/11, gorulen P2P ProbeReq
 			 * esine, bizim P2P+WSC(MICE)+WFD ("Kara Kutu") IE icerigiyle, saniyede <= 10 Probe Response TX. */
 			case 0x50: {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+				if (kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac)) {
+					*sinif = "ap: MGMT PROBE_RSP";
+					if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A2) || !kk_m3c_kendi_mac_mi(d + KK_M3C_A3))
+						return "ap PROBE_RSP SA/BSSID kendi MAC degil";
+					kk_m3c_say(KK_M3C_S_AP_MGMT);
+					return NULL;
+				}
+#endif
 				int p2p_v = kk_m3c_p2p_vap_id();
 				int rch = kk_m3c_p2p_roc_kanal();
 				const char *er;
@@ -445,6 +560,14 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			}
 			/* G77: G76'nin roam tek ayrilma cercevesi izni kaldirildi (bagliyken connect artik -EALREADY; ayrilma
 			 * cercevesi disconnect yolunda onayli BSSID'ye gider). Eski BSSID'ye yonetim cercevesi -> RED -> DUR. */
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			if (kk_m3c_ap_aktif() && (fc == 0xc0 || fc == 0xa0) &&
+			    kk_m3c_kendi_mac_mi(d + KK_M3C_A2) && kk_m3c_kendi_mac_mi(d + KK_M3C_A3)) {
+				*sinif = "ap: MGMT DEAUTH/DISASSOC";
+				kk_m3c_say(KK_M3C_S_AP_MGMT);
+				return NULL;
+			}
+#endif
 			return kk_m3c_adres(d, 1);
 		}
 		if (nest == KK_NEST_WLAN_CTX && nsub == 0) {	/* ACTION: yalnız BlockAck (3) */
@@ -459,13 +582,31 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			}
 #endif
 			if (gl < 1 || g[0] != 3) return "ACTION kategori BA (3) degil";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			if (kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac) &&
+			    kk_m3c_kendi_mac_mi(d + KK_M3C_A2) && kk_m3c_kendi_mac_mi(d + KK_M3C_A3))
+				return NULL;
+#endif
 			return kk_m3c_adres(d, 1);
 		}
-		if (nest == KK_NEST_HOST_DRX && nsub == 0) {	/* veri: STA -> AP (ToDS), yalnız Data/QoS Data */
+		if (nest == KK_NEST_HOST_DRX && nsub == 0) {	/* veri: STA -> AP (ToDS) veya G179 AP -> STA (FromDS) */
 			*sinif = "HOST_DRX veri";
 			if (fc != 0x08 && fc != 0x88) return "HOST_DRX Data/QoS Data degil";
-			if ((d[KK_M3C_FC + 1] & 3) != 1) return "HOST_DRX ToDS/FromDS != 1/0";
 			if (d[KK_M3C_FC + 1] & 0x40) return "HOST_DRX Protected biti (host sifrelemez)";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+			if ((d[KK_M3C_FC + 1] & 3) == 2 && kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac)) {
+				if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A2))
+					return "ap HOST_DRX addr2 kendi MAC degil";
+				if (gl < 8 || g[0] != 0xaa || g[1] != 0xaa || g[2] != 0x03 || g[3] || g[4] || g[5])
+					return "ap HOST_DRX LLC/SNAP degil";
+				n = kk_m3c_l3_izinli_dst((g[6] << 8) | g[7], g + 8, gl - 8, d + KK_M3C_A3, d + KK_M3C_A1, &s);
+				if (n) return n;
+				*sinif = "ap: HOST_DRX veri";
+				kk_m3c_say(KK_M3C_S_AP_VERI);
+				return NULL;
+			}
+#endif
+			if ((d[KK_M3C_FC + 1] & 3) != 1) return "HOST_DRX ToDS/FromDS != 1/0";
 			n = kk_m3c_adres(d, 0);
 			/* G77: birakilan / degistirilen onayli BSSID'ye pencere ici veri (a1 = eski, a2 = kendi) -> DUSUR (DUR degil) */
 			if (n && kk_m3c_bayat_veri(d + KK_M3C_A1, d + KK_M3C_A2)) {

@@ -6362,7 +6362,11 @@ static const struct ieee80211_txrx_stypes kk_m3c_mgmt_stypes[NUM_NL80211_IFTYPES
     },
 };
 static const struct ieee80211_iface_limit kk_m3c_if_limits[] = {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    { .max = 1, .types = BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_AP) },
+#else
     { .max = 1, .types = BIT(NL80211_IFTYPE_STATION) },
+#endif
     { .max = 1, .types = BIT(NL80211_IFTYPE_P2P_DEVICE) },
 };
 static const struct ieee80211_iface_combination kk_m3c_if_comb[] = {
@@ -6389,6 +6393,10 @@ OAL_STATIC oal_void kk_wiphy_kisitla(oal_wiphy_stru *w)
     w->flags &= ~(WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL | WIPHY_FLAG_HAVE_AP_SME | WIPHY_FLAG_SUPPORTS_FW_ROAM |
                   WIPHY_FLAG_OFFCHAN_TX | WIPHY_FLAG_AP_UAPSD | WIPHY_FLAG_SUPPORTS_TDLS | WIPHY_FLAG_TDLS_EXTERNAL_SETUP |
                   WIPHY_FLAG_AP_PROBE_RESP_OFFLOAD | WIPHY_FLAG_REPORTS_OBSS | WIPHY_FLAG_PS_ON_BY_DEFAULT);
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    w->interface_modes |= BIT(NL80211_IFTYPE_AP);
+    w->flags |= WIPHY_FLAG_HAVE_AP_SME;
+#endif
 #ifdef CONFIG_KK_HI1102_M3C_P2P
     if (p2p)
     {
@@ -6427,7 +6435,15 @@ OAL_STATIC oal_void kk_wiphy_kisitla(oal_wiphy_stru *w)
         if (!w->bands[b])
             continue;
         for (i = 0; i < w->bands[b]->n_channels; i++, n++)
+        {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+            u16 hw = w->bands[b]->channels[i].hw_value;
+            if ((b == NL80211_BAND_2GHZ && hw >= 1 && hw <= 13) ||
+                (b == NL80211_BAND_5GHZ && (hw == 36 || hw == 40 || hw == 44 || hw == 48)))
+                continue;
+#endif
             w->bands[b]->channels[i].flags |= IEEE80211_CHAN_NO_IR;
+        }
     }
 #ifdef CONFIG_KK_HI1102_M3C_P2P
     if (p2p)
@@ -6463,7 +6479,16 @@ OAL_STATIC oal_void kk_wiphy_tr(oal_wiphy_stru *w)
         return;
     }
     for (i = 0; i < k->n_reg_rules; i++)
+    {
+#ifdef CONFIG_KK_HI1102_M3C_AP
+        u32 sf = k->reg_rules[i].freq_range.start_freq_khz;
+        u32 ef = k->reg_rules[i].freq_range.end_freq_khz;
+        if (!(k->reg_rules[i].flags & NL80211_RRF_DFS) &&
+            ((sf >= 2400000 && ef <= 2490000) || (sf >= 5150000 && ef <= 5260000)))
+            continue;
+#endif
         k->reg_rules[i].flags |= NL80211_RRF_NO_IR;
+    }
     r = regulatory_set_wiphy_regd(w, k);
     OAL_IO_PRINT("kk: m3b: regdomain TR (port wal_regdb, %u kural, hepsi NO_IR; self-managed) -> %d\n", k->n_reg_rules, r);
     kfree(k);
@@ -6487,10 +6512,16 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_scan(oal_wiphy_stru *pst_wiphy, oal_cfg8021
     }
     for (i = 0; i < pst_request->n_channels; i++)
     {
+        oal_uint16 freq = pst_request->channels[i]->center_freq;
+#ifdef CONFIG_KK_HI1102_M3C_AP
+        /* G179: AP icin non-DFS TR kanallarinda NO_IR kaldirildi; pasiflik wal_cfg80211_scan + HCC SCAN_REQ ile zorlanir */
+        if ((freq >= 2412 && freq <= 2472) || (freq >= 5180 && freq <= 5240))
+            continue;
+#endif
         if (!(pst_request->channels[i]->flags & IEEE80211_CHAN_NO_IR))
         {
             atomic_inc(&kk_m3b_tarama_red);
-            OAL_IO_PRINT("kk: m3b: tarama REDDEDILDI: kanal %u NO_IR degil (pasiflik zorlamasi)\n", pst_request->channels[i]->center_freq);
+            OAL_IO_PRINT("kk: m3b: tarama REDDEDILDI: kanal %u NO_IR degil (pasiflik zorlamasi)\n", freq);
             return -EPERM;
         }
     }
@@ -6691,11 +6722,23 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_add_key(oal_wiphy_stru *w, oal_net_device_s
     if (pairwise) {
         if (p->cipher != WLAN_CIPHER_SUITE_CCMP || p->key_len != 16)
             return kk_m3c_anahtar_reddet("ekle", "ikili anahtar CCMP-128 degil");
+#ifdef CONFIG_KK_HI1102_M3C_AP
+        if (d && d->ieee80211_ptr && d->ieee80211_ptr->iftype == NL80211_IFTYPE_AP) {
+            if (!READ_ONCE(kk_m3c_ap_ac) || OAL_PTR_NULL == mac || (mac[0] & 1))
+                return kk_m3c_anahtar_reddet("ekle", "ap ikili anahtar kapali / gecersiz STA MAC");
+        } else
+#endif
         if (OAL_PTR_NULL == mac || !kk_m3c_bssid_mi(mac))
             return kk_m3c_anahtar_reddet("ekle", "ikili anahtar adresi onayli BSSID degil");
     } else {
         if (!((p->cipher == WLAN_CIPHER_SUITE_CCMP && p->key_len == 16) || (p->cipher == WLAN_CIPHER_SUITE_TKIP && p->key_len == 32)))
             return kk_m3c_anahtar_reddet("ekle", "grup anahtari CCMP/TKIP degil");
+#ifdef CONFIG_KK_HI1102_M3C_AP
+        if (d && d->ieee80211_ptr && d->ieee80211_ptr->iftype == NL80211_IFTYPE_AP) {
+            if (!READ_ONCE(kk_m3c_ap_ac) || p->cipher != WLAN_CIPHER_SUITE_CCMP || p->key_len != 16)
+                return kk_m3c_anahtar_reddet("ekle", "ap grup anahtari CCMP-128 degil");
+        } else
+#endif
         if (OAL_PTR_NULL != mac && !is_broadcast_ether_addr(mac) && !kk_m3c_bssid_mi(mac))
             return kk_m3c_anahtar_reddet("ekle", "grup anahtari adresi");
     }
@@ -6714,6 +6757,9 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_del_key(oal_wiphy_stru *w, oal_net_device_s
         return -EIO;
     if (idx > 3 || link_id > 0)
         return 0;	/* IGTK/BIP kurulmadi: tele gitmez (cfg80211 ayrilmada 0-5 hepsini siler) */
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    if (!(d && d->ieee80211_ptr && d->ieee80211_ptr->iftype == NL80211_IFTYPE_AP))
+#endif
     if (OAL_PTR_NULL != mac && !kk_m3c_bssid_mi(mac))
         return kk_m3c_anahtar_reddet("sil", "adres onayli BSSID degil");
     r = wal_cfg80211_remove_key(w, d, idx, pairwise, mac);
@@ -6848,6 +6894,157 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_dump_station(oal_wiphy_stru *w, oal_net_dev
         return -ENOENT;
     return kk_wal_cfg80211_get_station(w, d, mac, si);
 }
+#ifdef CONFIG_KK_HI1102_M3C_AP
+/*
+ * G179 M-6 yedek router AP kapilari (wal_set_power_on / wlan_pm_close ASLA cagrilmaz — G55 K1 tek guc kurali).
+ * Varsayilan kapali (kk_m3c_ap_ac=0); kapanis ve STA'ya donus her zaman izinli.
+ */
+OAL_STATIC oal_int32 kk_wal_cfg80211_change_virtual_intf(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                                         enum nl80211_iftype type, struct vif_params *params)
+{
+    oal_int32 r;
+    enum nl80211_iftype eski;
+
+    if (kk_m3b_durdu())
+        return -EIO;
+    if (!ndev || !ndev->ieee80211_ptr)
+        return -EINVAL;
+    eski = ndev->ieee80211_ptr->iftype;
+    if (eski == type)
+        return 0;
+    if (type == NL80211_IFTYPE_AP) {
+        if (!READ_ONCE(kk_m3c_ap_ac)) {
+            kk_m3c_say(KK_M3C_S_AP_RED);
+            OAL_IO_PRINT("kk: m3c: ap: change_virtual_intf(AP) RED: kk_m3c_ap_ac=0\n");
+            return -EPERM;
+        }
+        if (eski != NL80211_IFTYPE_STATION)
+            return -EINVAL;
+        if (OAL_NETDEVICE_FLAGS(ndev) & OAL_IFF_RUNNING)
+            wal_netdev_stop(ndev);
+        ndev->ieee80211_ptr->iftype = NL80211_IFTYPE_AP;
+        kk_m3c_ap_durum_ayarla(1);
+        r = wal_init_wlan_vap(ndev);
+        if (OAL_SUCC != r) {
+            kk_m3c_ap_durum_ayarla(0);
+            ndev->ieee80211_ptr->iftype = eski;
+            kk_m3c_say(KK_M3C_S_AP_RED);
+            OAL_IO_PRINT("kk: m3c: ap: wal_init_wlan_vap(AP) hata %d\n", r);
+            return -EIO;
+        }
+        OAL_IO_PRINT("kk: m3c: ap: wlan0 STA -> AP VAP hazir (K1 tek guc korundu)\n");
+        return 0;
+    }
+    if (type == NL80211_IFTYPE_STATION) {
+        if (eski == NL80211_IFTYPE_AP) {
+            wal_force_scan_complete(ndev, OAL_TRUE);
+            wal_stop_vap(ndev);
+            wal_deinit_wlan_vap(ndev);
+            kk_m3c_ap_durum_ayarla(0);
+            ndev->ieee80211_ptr->iftype = NL80211_IFTYPE_STATION;
+            OAL_NETDEVICE_FLAGS(ndev) &= ~OAL_IFF_RUNNING;
+            kk_m3c_say(KK_M3C_S_AP_KAPA);
+            OAL_IO_PRINT("kk: m3c: ap: wlan0 AP -> STA donus tamam\n");
+        } else {
+            ndev->ieee80211_ptr->iftype = NL80211_IFTYPE_STATION;
+        }
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_start_ap(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                              oal_ap_settings_stru *s)
+{
+    const struct ieee80211_channel *ch;
+    int band_ok, ch_ok, r;
+
+    if (kk_m3b_durdu())
+        return -EIO;
+    if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif()) {
+        kk_m3c_say(KK_M3C_S_AP_RED);
+        return -EPERM;
+    }
+    if (!s || !s->chandef.chan)
+        return -EINVAL;
+    ch = s->chandef.chan;
+    band_ok = (ch->band == NL80211_BAND_2GHZ || ch->band == NL80211_BAND_5GHZ);
+    ch_ok = (ch->band == NL80211_BAND_2GHZ && ch->hw_value >= 1 && ch->hw_value <= 13) ||
+            (ch->band == NL80211_BAND_5GHZ && (ch->hw_value == 36 || ch->hw_value == 40 ||
+                                               ch->hw_value == 44 || ch->hw_value == 48));
+    if (!band_ok || !ch_ok || (ch->flags & IEEE80211_CHAN_RADAR)) {
+        kk_m3c_say(KK_M3C_S_AP_RED);
+        OAL_IO_PRINT("kk: m3c: ap: start_ap RED: DFS/yasak kanal band=%d ch=%u\n", ch->band, ch->hw_value);
+        return -EINVAL;
+    }
+    if (!s->privacy || !(s->crypto.wpa_versions & NL80211_WPA_VERSION_2) ||
+        s->crypto.n_ciphers_pairwise != 1 || s->crypto.ciphers_pairwise[0] != WLAN_CIPHER_SUITE_CCMP ||
+        s->crypto.cipher_group != WLAN_CIPHER_SUITE_CCMP) {
+        kk_m3c_say(KK_M3C_S_AP_RED);
+        OAL_IO_PRINT("kk: m3c: ap: start_ap RED: yalniz WPA2-PSK CCMP izinli\n");
+        return -EINVAL;
+    }
+    r = wal_cfg80211_start_ap(w, ndev, s);
+    if (OAL_SUCC == r) {
+        kk_m3c_say(KK_M3C_S_AP_AC);
+        OAL_IO_PRINT("kk: m3c: ap: start_ap TAMAM (band=%d ch=%u, WPA2-CCMP, max_sta=%d)\n",
+                     ch->band, ch->hw_value, KK_M3C_AP_MAX_STA);
+    } else {
+        kk_m3c_say(KK_M3C_S_AP_RED);
+        OAL_IO_PRINT("kk: m3c: ap: start_ap hata %d\n", r);
+    }
+    return r;
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_change_beacon(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                                   struct cfg80211_ap_update *info)
+{
+    if (kk_m3b_durdu())
+        return -EIO;
+    if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+        return -EPERM;
+    return kk_cfg80211_change_beacon(w, ndev, info);
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_stop_ap(oal_wiphy_stru *w, oal_net_device_stru *ndev, unsigned int link_id)
+{
+    oal_int32 r;
+
+    if (kk_m3b_durdu())
+        return -EIO;
+    r = kk_cfg80211_stop_ap(w, ndev, link_id);
+    OAL_IO_PRINT("kk: m3c: ap: stop_ap -> %d\n", r);
+    return r;
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_del_station(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                                 struct station_del_parameters *params)
+{
+    if (kk_m3b_durdu())
+        return -EIO;
+    if (!kk_m3c_ap_aktif())
+        return -EOPNOTSUPP;
+    return wal_cfg80211_del_station(w, ndev, params);
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_add_station(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                                 const oal_uint8 *mac, oal_station_parameters_stru *p)
+{
+    return kk_m3c_ap_aktif() ? 0 : -EOPNOTSUPP;
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_change_station(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                                    const oal_uint8 *mac, oal_station_parameters_stru *p)
+{
+    return kk_m3c_ap_aktif() ? 0 : -EOPNOTSUPP;
+}
+
+OAL_STATIC oal_int32 kk_wal_cfg80211_change_bss(oal_wiphy_stru *w, oal_net_device_stru *ndev,
+                                                struct bss_parameters *p)
+{
+    return kk_m3c_ap_aktif() ? 0 : -EOPNOTSUPP;
+}
+#endif
 #endif
 OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
 {
@@ -6861,6 +7058,16 @@ OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
     .set_default_key          = kk_wal_cfg80211_set_default_key,
     .get_station              = kk_wal_cfg80211_get_station,	/* G83 */
     .dump_station             = kk_wal_cfg80211_dump_station,	/* G83 */
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    .change_virtual_intf      = kk_wal_cfg80211_change_virtual_intf,
+    .start_ap                 = kk_wal_cfg80211_start_ap,
+    .change_beacon            = kk_wal_cfg80211_change_beacon,
+    .stop_ap                  = kk_wal_cfg80211_stop_ap,
+    .add_station              = kk_wal_cfg80211_add_station,
+    .del_station              = kk_wal_cfg80211_del_station,
+    .change_station           = kk_wal_cfg80211_change_station,
+    .change_bss               = kk_wal_cfg80211_change_bss,
+#endif
 #endif
 };
 #ifdef CONFIG_KK_HI1102_M3C_P2P

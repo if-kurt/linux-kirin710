@@ -180,6 +180,8 @@ static void kk_gec(struct kk_sarj *s, enum kk_durum d, enum kk_engel e, const ch
 		s->wdt_uyarildi = false;
 		s->besleme_kes = false;
 	}
+	if (d == D_ENGEL)
+		s->dolduruyor = false;
 	dev_info(s->dev, "kk: sarj: %s%s%s -> %s%s%s (%s; vbat=%d ibat=%d pil=%d%s ocv=%d CHG_EN=%u dolduruyor=%u)\n",
 		 kk_durum_ad[s->d], s->d == D_ENGEL ? ":" : "", s->d == D_ENGEL ? kk_engel_ad[s->e] : "",
 		 kk_durum_ad[d], d == D_ENGEL ? ":" : "", d == D_ENGEL ? kk_engel_ad[e] : "", neden,
@@ -704,7 +706,7 @@ static void kk_adim(struct kk_sarj *s)
 			s->ocv = s->vbat;
 			s->ocv_var = true;
 			kk_karar(s, "dinlenme sonrasi");
-		} else if (kk_yuk_vbat(s) <= (int)s->alt_mv) {
+		} else if (s->vbus != 0 && kk_yuk_vbat(s) <= (int)s->alt_mv) {
 			s->dolduruyor = true;
 			kk_sarj_baslat_pencere(s, "yuk altinda vbat <= alt", false);
 		}
@@ -715,7 +717,7 @@ static void kk_adim(struct kk_sarj *s)
 			s->ocv_var = true;
 			if (s->ocv <= (int)s->alt_mv)
 				kk_karar(s, "bekleme");
-		} else if (kk_yuk_vbat(s) <= (int)s->alt_mv) {
+		} else if (s->vbus != 0 && kk_yuk_vbat(s) <= (int)s->alt_mv) {
 			s->dolduruyor = true;
 			kk_sarj_baslat_pencere(s, "yuk altinda vbat <= alt", false);
 		}

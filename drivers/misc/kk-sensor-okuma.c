@@ -47,6 +47,9 @@
 #include <linux/workqueue.h>
 #include "kk-sarj.h"
 #include "kk-otg.h"	/* G39: sigorta kancası (yalnız CONFIG_KK_SARJ_POLITIKA; cihazda boş satır içi) */
+#ifdef CONFIG_KK_MODEM_M5A
+#include "kk-m5a-hkadc.h"
+#endif
 
 #define PMIC_CURRENT_0		0x2D2
 #define PMIC_V_OUT_0		0x2D4
@@ -729,6 +732,78 @@ static ssize_t durum_show(struct device *dev, struct device_attribute *a, char *
 }
 static DEVICE_ATTR_RO(durum);
 
+#ifdef CONFIG_KK_MODEM_M5A
+/*
+ * G172 M-5a: read-only LPM3 HKADC query restricted strictly to ch4 (pa_0 NTC)
+ * and ch8 (antenna_board_adc), using the existing mailbox-16/0 mutex path.
+ * Zero new MMIO/PMIC/SPMI writes.
+ */
+static int kk_m5a_hkadc_tek_oku(struct kk_sensor *k, u32 ch, int *raw_out, u32 *rx0_out, u32 *rx1_out)
+{
+	int r, adc;
+	long kalan;
+
+	if (!kk_m5a_hkadc_kanal_izin(ch))
+		return -EPERM;
+	if (k->sahte) {
+		*raw_out = 2048;
+		*rx0_out = ADC_RECV_HEADER;
+		*rx1_out = ((u32)(*raw_out) << 16) | ch;
+		return 0;
+	}
+	mutex_lock(&k->adc_kilit);
+	reinit_completion(&k->adc_bitti);
+	k->adc_deger = -EINVAL;
+	WRITE_ONCE(k->adc_bekleyen, (int)ch);
+	kk_mb_kanal_hazirla(k);
+	r = kk_mb_kilit_ac(k);
+	if (!r)
+		r = kk_mb_isgal(k);
+	if (r) {
+		WRITE_ONCE(k->adc_bekleyen, -1);
+		mutex_unlock(&k->adc_kilit);
+		return r;
+	}
+	kk_mb_gonder(k, ADC_IPC_DATA, ch);
+	kalan = wait_for_completion_timeout(&k->adc_bitti, msecs_to_jiffies(ADC_IPC_TIMEOUT_MS));
+	WRITE_ONCE(k->adc_bekleyen, -1);
+	adc = kalan ? k->adc_deger : -ETIMEDOUT;
+	*rx0_out = k->son_rx[0];
+	*rx1_out = k->son_rx[1];
+	mutex_unlock(&k->adc_kilit);
+	if (adc < 0)
+		return adc;
+	*raw_out = adc;
+	return 0;
+}
+
+static ssize_t hkadc_m5a_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct kk_sensor *k = dev_get_drvdata(dev);
+	int r4, r8, raw4 = -1, raw8 = -1, mv4 = -1, mv8 = -1, pa_mc = -999000;
+	u32 rx40 = 0, rx41 = 0, rx80 = 0, rx81 = 0;
+
+	r4 = kk_m5a_hkadc_tek_oku(k, KK_M5A_HKADC_CH_PA0, &raw4, &rx40, &rx41);
+	if (!r4) {
+		mv4 = kk_m5a_hkadc_raw_to_mv(raw4);
+		pa_mc = kk_m5a_pa_mv_to_mc(mv4);
+		if (kk_m5a_pa_sicak_kes(pa_mc))
+			dev_emerg(dev, "kk: m5a: PA NTC SICAK KESME ESIGI ASILDI (%d mC >= %d mC)\n",
+				  pa_mc, KK_M5A_PA_LIMIT_MC);
+	}
+	r8 = kk_m5a_hkadc_tek_oku(k, KK_M5A_HKADC_CH_ANT_BOARD, &raw8, &rx80, &rx81);
+	if (!r8)
+		mv8 = kk_m5a_hkadc_raw_to_mv(raw8);
+
+	return sysfs_emit(buf,
+			  "ch4_pa0 rc=%d raw=%d mv=%d mc=%d sicak_kes=%d rx=%08x/%08x | "
+			  "ch8_ant rc=%d raw=%d mv=%d aralik_825_975=%d rx=%08x/%08x\n",
+			  r4, raw4, mv4, pa_mc, (r4 == 0 && kk_m5a_pa_sicak_kes(pa_mc)) ? 1 : 0, rx40, rx41,
+			  r8, raw8, mv8, (r8 == 0 && kk_m5a_ant_mv_eslesti(mv8)) ? 1 : 0, rx80, rx81);
+}
+static DEVICE_ATTR_RO(hkadc_m5a);
+#endif
+
 static ssize_t kk_esik_yaz(struct kk_sensor *k, int *esik, const char *ad, const char *buf, size_t n)
 {
 	int v, eski;
@@ -868,6 +943,9 @@ static int kk_sensor_probe(struct platform_device *pdev)
 	}
 
 	device_create_file(dev, &dev_attr_durum);
+#ifdef CONFIG_KK_MODEM_M5A
+	device_create_file(dev, &dev_attr_hkadc_m5a);
+#endif
 	device_create_file(dev, &dev_attr_pil_esik_mc);
 	device_create_file(dev, &dev_attr_soc_esik_mc);
 
@@ -905,6 +983,9 @@ static void kk_sensor_remove(struct platform_device *pdev)
 	cancel_delayed_work_sync(&k->iz);
 	cancel_delayed_work_sync(&k->soc_iz);
 	device_remove_file(&pdev->dev, &dev_attr_durum);
+#ifdef CONFIG_KK_MODEM_M5A
+	device_remove_file(&pdev->dev, &dev_attr_hkadc_m5a);
+#endif
 	device_remove_file(&pdev->dev, &dev_attr_pil_esik_mc);
 	device_remove_file(&pdev->dev, &dev_attr_soc_esik_mc);
 	if (k->sahte) {

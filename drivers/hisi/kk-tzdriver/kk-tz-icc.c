@@ -607,8 +607,14 @@ ssize_t kk_tz_icc_store(const char *buf, size_t len)
 		e = kk_icc_vos(false);
 	else if (sysfs_streq(buf, "mod"))
 		e = kk_icc_vos(true);
-	else if (sysfs_streq(buf, "sinyal") || sysfs_streq(buf, "kayit") || sysfs_streq(buf, "pin"))
+	else if (sysfs_streq(buf, "sinyal") || sysfs_streq(buf, "kayit") || sysfs_streq(buf, "pin")) {
 		e = kk_icc_c(buf);
+#if defined(CONFIG_KK_MODEM_M5A2) && defined(CONFIG_KK_MODEM_M5B)
+		if (!e && sysfs_streq(buf, "sinyal") && delayed_work_pending(&kk_icc_m5a2_dw))
+			mod_delayed_work(system_wq, &kk_icc_m5a2_dw,
+					 msecs_to_jiffies(KK_M5A2_OLUADAM_MS));
+#endif
+	}
 #ifdef CONFIG_KK_MODEM_M5A
 	else if (sysfs_streq(buf, "txoff") || sysfs_streq(buf, "mini") ||
 		 sysfs_streq(buf, "antstate") || sysfs_streq(buf, "chiptemp")

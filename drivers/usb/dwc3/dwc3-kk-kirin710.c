@@ -506,35 +506,42 @@ static bool kk_usb_gadget_yapilandirildi(void *ctx)
 }
 
 /*
- * G183-C: 9 V FCP D+/D- izolasyon/VDP_SRC kancasi (ONAY-LISTESI.md M2-M5).
- * Calisma zamaninda KAPALI (KK_FCP_MUX_ETKIN == 0 -> mutlak -EPERM, 0 yazma).
+ * G184-B: 9 V FCP D+/D- izolasyon/VDP_SRC kancasi (ONAY-LISTESI.md M2-M5).
+ * Yalniz kk-fcp tek kullanimlik root anahtari (mux_tek_sefer) DCP'de tuketilince cagirilir;
+ * burada da bagimsiz gadget kilidi + DCP kontrolu + her yazmada geri okuma zorunludur.
  */
 static int kk_usb_fcp_mux(void *ctx, bool ac)
 {
 	struct kk_usb *k = ctx;
-	u32 v, geri;
+	u32 once, v, geri;
 
 	if (!ac) {
-		if (!KK_FCP_MUX_ETKIN)
-			return 0;
 		mutex_lock(&k->bc_kilit);
 		if (kk_otg_okunur(k)) {
-			v = readl(k->otg + KK_F4_BC_CTRL5) & ~(KK_F4_BC5_CHRG_SEL | KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN);
+			once = readl(k->otg + KK_F4_BC_CTRL5);
+			v = once & ~(KK_F4_BC5_CHRG_SEL | KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN);
 			writel(v, k->otg + KK_F4_BC_CTRL5);
 			geri = readl(k->otg + KK_F4_BC_CTRL5);
-			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL5=0x%08x\n", geri);
-			v = readl(k->otg + KK_F4_BC_CTRL4) | KK_F4_BC4_SUSPENDM;
+			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL5 0x%08x->0x%08x geri=0x%08x\n",
+				 once, v, geri);
+
+			once = readl(k->otg + KK_F4_BC_CTRL4);
+			v = once | KK_F4_BC4_SUSPENDM;
 			writel(v, k->otg + KK_F4_BC_CTRL4);
+			geri = readl(k->otg + KK_F4_BC_CTRL4);
+			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL4 0x%08x->0x%08x geri=0x%08x\n",
+				 once, v, geri);
+
+			once = readl(k->otg + KK_F4_BC_CTRL3);
 			writel(0, k->otg + KK_F4_BC_CTRL3);
 			geri = readl(k->otg + KK_F4_BC_CTRL3);
-			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL3=0x%08x\n", geri);
+			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL3 0x%08x->0x00000000 geri=0x%08x\n",
+				 once, geri);
 		}
 		mutex_unlock(&k->bc_kilit);
 		return 0;
 	}
 
-	if (!KK_FCP_MUX_ETKIN)
-		return -EPERM;
 	if (kk_usb_gadget_yapilandirildi(k))
 		return -EBUSY;
 	if (!kk_faz4_dcp_kesin())
@@ -547,12 +554,32 @@ static int kk_usb_fcp_mux(void *ctx, bool ac)
 	}
 	kk_rmw_otg(k, "fcp-mux CTRL2 vbusvld=0 (DCP)", OTG_CTRL2, CTRL2_VBUSVLD, 0);
 	kk_rmw_otg(k, "fcp-mux CTRL0 sessvld=0 (DCP)", OTG_CTRL0, CTRL0_SESSVLD, 0);
+
+	once = readl(k->otg + KK_F4_BC_CTRL3);
 	writel(KK_F4_BC3_MODE, k->otg + KK_F4_BC_CTRL3);
-	v = (readl(k->otg + KK_F4_BC_CTRL5) & ~KK_F4_BC5_CHRG_SEL) |
-	    KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN;
+	geri = readl(k->otg + KK_F4_BC_CTRL3);
+	dev_info(k->dev, "kk: usb: fcp-mux ac BC_CTRL3 0x%08x->0x%08x geri=0x%08x\n",
+		 once, (u32)KK_F4_BC3_MODE, geri);
+	if ((geri & KK_F4_BC3_MODE) != KK_F4_BC3_MODE) {
+		writel(0, k->otg + KK_F4_BC_CTRL3);
+		mutex_unlock(&k->bc_kilit);
+		return -EIO;
+	}
+
+	once = readl(k->otg + KK_F4_BC_CTRL5);
+	v = (once & ~KK_F4_BC5_CHRG_SEL) | KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN;
 	writel(v, k->otg + KK_F4_BC_CTRL5);
 	geri = readl(k->otg + KK_F4_BC_CTRL5);
-	dev_info(k->dev, "kk: usb: fcp-mux ac BC_CTRL5=0x%08x\n", geri);
+	dev_info(k->dev, "kk: usb: fcp-mux ac BC_CTRL5 0x%08x->0x%08x geri=0x%08x\n",
+		 once, v, geri);
+	if ((geri & (KK_F4_BC5_CHRG_SEL | KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN)) !=
+	    (KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN)) {
+		writel(once & ~(KK_F4_BC5_CHRG_SEL | KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN),
+		       k->otg + KK_F4_BC_CTRL5);
+		writel(0, k->otg + KK_F4_BC_CTRL3);
+		mutex_unlock(&k->bc_kilit);
+		return -EIO;
+	}
 	mutex_unlock(&k->bc_kilit);
 	return 0;
 }

@@ -65,10 +65,34 @@ typedef uint32_t u32;
 #define KK_FCP_APPLE_DET_BIT	0x04u
 
 /*
- * G183-C: D+/D- FCP anahtar/izolasyon kapisi (M1: hi6523 0xE1 b2 + M2-M5: otg_bc).
- * Plan onayi gelene dek derleme/calisma zamaninda KESINLIKLE KAPALI (= 0).
+ * G184-B: D+/D- FCP anahtar/izolasyon kapisi (M1: hi6523 0xE1 b2 + M2-M5: otg_bc).
+ * Acilista 0; yalniz root'un kurdugu tek kullanimlik /sys/kernel/kk_fcp/mux_tek_sefer
+ * anahtariyla bir sonraki DCP takisinda tek deneme (5 dk zaman asimi, otomatik 0).
  */
-#define KK_FCP_MUX_ETKIN	0
+#define KK_FCP_MUX_ARM_MAX_MS	300000u	/* 5 dk (300 sn) icinde DCP gelmezse otomatik 0 */
+
+enum kk_fcp_arm_eylem {
+	KK_FCP_ARM_YOK = 0,
+	KK_FCP_ARM_BEKLE,		/* kurulu, DCP takilmasi bekleniyor (0 yazma) */
+	KK_FCP_ARM_TETIKLE_TUKET,	/* DCP geldi + gadget yok -> tek deneme ve hemen 0 */
+	KK_FCP_ARM_IPTAL_SURE,		/* 5 dk doldu -> otomatik 0 */
+	KK_FCP_ARM_IPTAL_KABLO,		/* DCP sonrasi kablo cikti -> otomatik 0 */
+};
+
+static inline enum kk_fcp_arm_eylem kk_fcp_mux_arm_karar(bool armed, bool suresi_doldu,
+							 bool vbus_var, bool dcp_kesin,
+							 bool gadget_aktif, bool dcp_goruldu)
+{
+	if (!armed)
+		return KK_FCP_ARM_YOK;
+	if (suresi_doldu)
+		return KK_FCP_ARM_IPTAL_SURE;
+	if (!vbus_var)
+		return dcp_goruldu ? KK_FCP_ARM_IPTAL_KABLO : KK_FCP_ARM_BEKLE;
+	if (dcp_kesin && !gadget_aktif)
+		return KK_FCP_ARM_TETIKLE_TUKET;
+	return KK_FCP_ARM_BEKLE;
+}
 
 /* Bit maskeleri (4.9 soc_schargerV300_interface.h birebir) */
 #define KK_FCP_CNTL_SNDCMD	0x01u
@@ -144,6 +168,7 @@ struct kk_fcp_girdi {
 	int soc_mc;
 	int vbat_mv;
 	int vbus_mv;		/* 9V aktifken ADC okumasi */
+	int iin_ma;		/* 9V aktifken okunan IIN siniri (<= 2000 mA) */
 	bool ust_sinir_ulasti;	/* sarj politikasi ust banda ulasti */
 	bool dpm_veya_therm;
 	bool buck_ok;
@@ -208,13 +233,13 @@ static inline bool kk_fcp_yaz_izinli_reg(u8 reg)
 	case KK_FCP_REG_ICHG:
 		return true;
 	case KK_FCP_REG_APPLE_DET:
-		return KK_FCP_MUX_ETKIN != 0;
+		return true;
 	default:
 		return false;
 	}
 }
 
-static inline int kk_fcp_yaz_denetle(u8 reg, u8 val, u8 son_slave_addr)
+static inline int kk_fcp_yaz_denetle_mux(u8 reg, u8 val, u8 son_slave_addr, bool mux_izin)
 {
 	switch (reg) {
 	case KK_FCP_REG_CTRL:
@@ -259,11 +284,16 @@ static inline int kk_fcp_yaz_denetle(u8 reg, u8 val, u8 son_slave_addr)
 	case KK_FCP_REG_ICHG:
 		return ((val & 0x1Fu) <= KK_FCP_ICHG_KOD_MAX) ? 0 : -EPERM;
 	case KK_FCP_REG_APPLE_DET:
-		return KK_FCP_MUX_ETKIN ? 0 : -EPERM;
+		return mux_izin ? 0 : -EPERM;
 	default:
 		/* 0x92 VTERM, 0x0C IRQ0 ve liste disi tum adresler RED */
 		return -EPERM;
 	}
+}
+
+static inline int kk_fcp_yaz_denetle(u8 reg, u8 val, u8 son_slave_addr)
+{
+	return kk_fcp_yaz_denetle_mux(reg, val, son_slave_addr, false);
 }
 
 static inline int kk_fcp_vbus_adc_mv(u32 raw12)
@@ -329,6 +359,12 @@ static inline void kk_fcp_karar(const struct kk_fcp_girdi *g, struct kk_fcp_eyle
 		e->tur = KK_FCP_EYLEM_5V_SIFIRLA;
 		e->kilitle = true;
 		e->neden = "vbus-aralik-disi";
+		return;
+	}
+	if (g->mevcut == KK_FCP_AKTIF_9V && g->iin_ma > KK_FCP_IIN_MAX_MA) {
+		e->tur = KK_FCP_EYLEM_5V_SIFIRLA;
+		e->kilitle = true;
+		e->neden = "iin-esik-asimi";
 		return;
 	}
 	if (!g->chip_sic_gecerli || g->chip_mc >= KK_FCP_CHIP_UST_MC) {

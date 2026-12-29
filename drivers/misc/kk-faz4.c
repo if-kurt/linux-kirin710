@@ -261,7 +261,8 @@ static void kk_f4_is(struct work_struct *w)
 	mutex_unlock(&f4.kilit);
 
 	if (READ_ONCE(f4.calisiyor))
-		schedule_delayed_work(&f4.is, HZ);
+		schedule_delayed_work(&f4.is,
+				      c.hizli_tik_ms ? msecs_to_jiffies(c.hizli_tik_ms) : HZ);
 }
 
 int kk_faz4_durum_yaz(char *buf, size_t n)
@@ -273,9 +274,10 @@ int kk_faz4_durum_yaz(char *buf, size_t n)
 				 bc, iin, kk_f4_tip_ad(atomic_read(&f4.bc_sonuc)), atomic_read(&f4.tavan));
 	mutex_lock(&f4.kilit);
 	o = scnprintf(buf, n,
-		      "etkin=1 bc=%u iin=%u tip=%s vbus=%d buck_ok=%d dpm=%d mevcut_ma=%d tavan_ma=%d dcp_tavan=%d dpm_kilit=%d vbus_dustu=%d kilit=%d iin_yaz=%u iin_hata=%u bc_yeniden=%u vbus_gecis=%u neden=%s\n",
+		      "etkin=1 bc=%u iin=%u tip=%s vbus=%d buck_ok=%d buck_oturdu=%d buck_bekle=%d dpm=%d mevcut_ma=%d tavan_ma=%d dcp_tavan=%d dpm_kilit=%d vbus_dustu=%d kilit=%d iin_yaz=%u iin_hata=%u bc_yeniden=%u vbus_gecis=%u neden=%s\n",
 		      bc, iin, kk_f4_tip_ad(f4.d.bc_tip), f4.son_vbus,
 		      f4.son_s0 >= 0 ? !!(f4.son_s0 & KK_F4_S0_BUCK_OK) : -1,
+		      f4.d.buck_oturdu, f4.d.buck_bekle_say,
 		      f4.son_s0 >= 0 ? !!(f4.son_s0 & KK_F4_S0_DPM) : -1,
 		      f4.son_mevcut, atomic_read(&f4.tavan), f4.ay.dcp_tavan_ma,
 		      f4.d.dpm_kilit, f4.d.vbus_dustu, f4.d.kilit,

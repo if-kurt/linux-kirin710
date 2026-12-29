@@ -52,6 +52,8 @@ static inline const char *kk_f4_tip_ad(int t)
 
 #define KK_F4_KADEME_BEKLE_SN	2	/* kademeli yukseltme arasi temiz izleme (sn) */
 #define KK_F4_HATA_KILIT	3	/* 3 ardisik yazma hatasinda kalici 470 kilidi */
+#define KK_F4_BUCK_BEKLE_MAX	8	/* G183-D: ilk takista buck_ok=0 bekleme (8 x 250 ms = 2 sn) */
+#define KK_F4_BUCK_TIK_MS	250	/* G183-D: gecici buck_ok=0 yeniden okuma araligi (ms) */
 
 /* STATUS0 (0x06) bitleri */
 #define KK_F4_S0_DPM		0x04
@@ -127,6 +129,8 @@ struct kk_f4_durum {
 	int hata_say;		/* ardisik yazma/geri okuma hatasi */
 	int yukselt_yasak;	/* yazma hatasi sonrasi oturum boyu yukseltme yasak */
 	int kilit;		/* kalici 470 kilidi (3 ardisik hata) */
+	int buck_oturdu;	/* G183-D: bu oturumda en az bir kez buck_ok=1 goruldu */
+	int buck_bekle_say;	/* G183-D: ilk takista gecici buck_ok=0 okuma sayaci */
 };
 
 struct kk_f4_girdi {
@@ -151,6 +155,7 @@ struct kk_f4_cikti {
 	int tavan_ma;		/* sarj parametre kapisi IIN tavani (mA) */
 	int yaz_kod;		/* bu tikte 0x60'a yazilacak kod; yazma yok = KK_F4_NONE */
 	int bc_tetikle;		/* 1 = yeni VBUS takildi (vbus_kesildi sonrasi), BC1.2 kosulabilir */
+	int hizli_tik_ms;	/* G183-D: >0 ise bir sonraki tik bu ms sonra (250 ms buck_ok=0) */
 	int olay;
 	const char *neden;
 };
@@ -163,6 +168,8 @@ static inline void kk_f4_oturum_sifirla(struct kk_f4_durum *d)
 	d->dpm_kilit = 0;
 	d->kademe_sn = 0;
 	d->yukselt_yasak = 0;
+	d->buck_oturdu = 0;
+	d->buck_bekle_say = 0;
 }
 
 static inline void kk_f4_tik(struct kk_f4_durum *d, const struct kk_f4_ayar *a,
@@ -177,6 +184,7 @@ static inline void kk_f4_tik(struct kk_f4_durum *d, const struct kk_f4_ayar *a,
 	c->neden = "varsayilan 470";
 	c->yaz_kod = KK_F4_NONE;
 	c->bc_tetikle = 0;
+	c->hizli_tik_ms = 0;
 
 	if (g->otg_aktif) {
 		c->neden = "otg aktif (470)";
@@ -231,8 +239,19 @@ static inline void kk_f4_tik(struct kk_f4_durum *d, const struct kk_f4_ayar *a,
 		d->bc_tip = g->bc_yeni;
 	}
 
-	/* Anlik VBUS/buck/DPM korumasi (<= 1 sn ilk tikte kilit!) */
+	/*
+	 * G183-D: Ilk takista gecici buck_ok=0 (<= 2 sn, 8 x 250 ms) sirasinda IIN karari
+	 * verilmez ve dpm_kilit konmaz; buck_ok=1 olunca normal rampa baslar.
+	 * Oturumda buck_ok bir kez 1 olduktan sonra dusus veya > 2 sn buck_ok=0 -> aninda 470 kilit.
+	 */
 	if (s0 < 0 || !(s0 & KK_F4_S0_BUCK_OK)) {
+		if (s0 >= 0 && !d->buck_oturdu && d->buck_bekle_say < KK_F4_BUCK_BEKLE_MAX) {
+			d->buck_bekle_say++;
+			d->kademe_sn = 0;
+			c->hizli_tik_ms = KK_F4_BUCK_TIK_MS;
+			c->neden = "ilk takis buck_ok=0 bekleniyor";
+			goto son;
+		}
 		if (d->bc_tip == KK_F4_DCP && !d->dpm_kilit) {
 			d->dpm_kilit = 1;
 			c->olay = KK_F4_OLAY_DPM;
@@ -240,6 +259,8 @@ static inline void kk_f4_tik(struct kk_f4_durum *d, const struct kk_f4_ayar *a,
 		c->neden = "buck_ok=0 veya okunamadi (470)";
 		goto son;
 	}
+	d->buck_oturdu = 1;
+	d->buck_bekle_say = 0;
 	if (s0 & KK_F4_S0_DPM) {
 		if (!d->dpm_kilit) {
 			d->dpm_kilit = 1;

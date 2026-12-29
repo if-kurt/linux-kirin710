@@ -6814,14 +6814,22 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_get_station(oal_wiphy_stru *w, oal_net_devi
         return -EOPNOTSUPP;
     if (OAL_PTR_NULL == w || OAL_PTR_NULL == d || OAL_PTR_NULL == mac || OAL_PTR_NULL == si)
         return -EINVAL;
-    if (!kk_m3c_bssid_mi(mac)) {
-        kk_m3c_say(KK_M3C_S_STA_RED);
-        return -ENOENT;
-    }
     mv = OAL_NET_DEV_PRIV(d);
     hv = mv ? (hmac_vap_stru *)mac_res_get_hmac_vap(mv->uc_vap_id) : OAL_PTR_NULL;
     if (OAL_PTR_NULL == hv)
         return -EINVAL;
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    if (d->ieee80211_ptr && d->ieee80211_ptr->iftype == NL80211_IFTYPE_AP && kk_m3c_ap_aktif()) {
+        if ((mac[0] & 1) || OAL_PTR_NULL == mac_vap_get_hmac_user_by_addr(mv, (oal_uint8 *)mac)) {
+            kk_m3c_say(KK_M3C_S_STA_RED);
+            return -ENOENT;
+        }
+    } else
+#endif
+    if (!kk_m3c_bssid_mi(mac)) {
+        kk_m3c_say(KK_M3C_S_STA_RED);
+        return -ENOENT;
+    }
 
     mutex_lock(&kk_sta_kilit);
     if (!ether_addr_equal(kk_sta_bssid, mac)) {	/* yeni AP: onbellek ve geri cekilme sifir */
@@ -6886,11 +6894,35 @@ son:
     return r;
 }
 
-/* G83: STA'da tek es (onayli AP); 4.9'daki "her zaman 0" cfg80211'de sonu gelmeyen dokum olurdu */
+/* G83: STA'da tek es (onayli AP); G184-A: AP'de bagli istemci listesi */
 OAL_STATIC oal_int32 kk_wal_cfg80211_dump_station(oal_wiphy_stru *w, oal_net_device_stru *d, oal_int32 idx, oal_uint8 *mac,
                                                   oal_station_info_stru *si)
 {
-    if (idx != 0 || OAL_PTR_NULL == mac || !kk_m3c_bssid_al(mac))
+    if (OAL_PTR_NULL == d || OAL_PTR_NULL == mac || idx < 0)
+        return -ENOENT;
+#ifdef CONFIG_KK_HI1102_M3C_AP
+    if (d->ieee80211_ptr && d->ieee80211_ptr->iftype == NL80211_IFTYPE_AP && kk_m3c_ap_aktif()) {
+        mac_vap_stru *mv = OAL_NET_DEV_PRIV(d);
+        oal_dlist_head_stru *ent;
+        oal_int32 cur = 0;
+
+        if (OAL_PTR_NULL == mv)
+            return -ENOENT;
+        OAL_DLIST_SEARCH_FOR_EACH(ent, &mv->st_mac_user_list_head) {
+            mac_user_stru *u = OAL_DLIST_GET_ENTRY(ent, mac_user_stru, st_user_dlist);
+
+            if (OAL_PTR_NULL == u || u->en_is_multi_user)
+                continue;
+            if (cur == idx) {
+                ether_addr_copy(mac, u->auc_user_mac_addr);
+                return kk_wal_cfg80211_get_station(w, d, mac, si);
+            }
+            cur++;
+        }
+        return -ENOENT;
+    }
+#endif
+    if (idx != 0 || !kk_m3c_bssid_al(mac))
         return -ENOENT;
     return kk_wal_cfg80211_get_station(w, d, mac, si);
 }

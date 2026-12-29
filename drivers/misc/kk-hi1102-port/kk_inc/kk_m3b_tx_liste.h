@@ -207,6 +207,11 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
 			return "ap CONFIG_BEACON kapali";
 		return ul >= 16 ? NULL : "ap CONFIG_BEACON kisa";
+	case 510:	/* G184-A: WLAN_CFGID_UAPSD_UPDATE {assoc_id[2], flag[1], uapsd_status[12]} = 15 B */
+		*sinif = "ap: cfg 510 UAPSD_UPDATE";
+		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+			return "ap UAPSD_UPDATE kapali";
+		return ul == 15 ? NULL : "ap UAPSD_UPDATE boy 15 degil";
 #endif
 #ifdef CONFIG_KK_HI1102_M3C_P2P
 	case 100:	/* ADD_VAP: STA + P2P_DEV(2) veya G179 AP(2) + p2p 0 */
@@ -347,10 +352,14 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 #endif
 		return kk_m3c_bssid_mi(b) ? NULL : "INIT_SECURITY_PORT adres onayli BSSID degil";
 	case 483:	/* G83 QUERY_STATION_STATS: dmac_query_request_event {query_event, sta_addr[6]} = 7 B; salt okuma sorgusu
-			   (dmac yalniz sayac + TX hiz okur, yanit DMAC_TO_HMAC_SYN_CFG 483). Yalniz STATION_INFO (1) + onayli BSSID. */
+			   (dmac yalniz sayac + TX hiz okur, yanit DMAC_TO_HMAC_SYN_CFG 483). Yalniz STATION_INFO (1) + onayli BSSID veya AP istemcisi. */
 		*sinif = "cfg 483 QUERY_STATION_STATS"; *gizli = 1;
 		if (ul != 7) return "QUERY_STATION_STATS boy 7 degil";
 		if (b[0] != 1) return "QUERY_STATION_STATS olay STATION_INFO (1) degil";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+		if (READ_ONCE(kk_m3c_ap_ac) && kk_m3c_ap_aktif() && !(b[1] & 1))
+			return NULL;
+#endif
 		return kk_m3c_bssid_mi(b + 1) ? NULL : "QUERY_STATION_STATS adres onayli BSSID degil";
 	case 352: *sinif = "cfg 352 SET_PROTECTION"; return ul == 28 ? NULL : "SET_PROTECTION boy";
 	case 119: *sinif = "cfg 119 STA_VAP_INFO_SYN"; return ul == 4 ? NULL : "STA_VAP_INFO_SYN boy";

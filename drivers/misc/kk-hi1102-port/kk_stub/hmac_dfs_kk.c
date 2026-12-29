@@ -96,3 +96,15 @@ oal_void hmac_dfs_radar_wait(mac_device_stru *pst_mac_device, oal_uint8 uc_chan_
     /* bos */
 }
 
+#ifdef CONFIG_KK_HI1102_M3C_AP
+oal_uint32 hmac_dfs_ap_wait_start_radar_handler(hmac_vap_stru *pst_hmac_vap)
+{
+    return 0;
+}
+
+oal_uint32 hmac_dfs_ap_up_radar_handler(hmac_vap_stru *pst_hmac_vap)
+{
+    return 0;
+}
+#endif
+

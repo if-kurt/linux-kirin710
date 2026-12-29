@@ -6642,7 +6642,12 @@ OAL_STATIC oal_int32 kk_wal_cfg80211_connect(oal_wiphy_stru *pst_wiphy, oal_net_
         g = "kanal DFS/RADAR (kk_m3c_5g < 2)";
     else if (ch->band != NL80211_BAND_2GHZ && !(ch->band == NL80211_BAND_5GHZ && kk_m3c_5g >= 1))
         g = "kanal 2,4 GHz degil (kk_m3c_5g = 0)";
-    else if (!(ch->flags & IEEE80211_CHAN_NO_IR))
+    else if (!(ch->flags & IEEE80211_CHAN_NO_IR)
+#ifdef CONFIG_KK_HI1102_M3C_AP
+             && !((ch->center_freq >= 2412 && ch->center_freq <= 2472) ||
+                  (ch->center_freq >= 5180 && ch->center_freq <= 5240))
+#endif
+    )
         g = "kanalda NO_IR yok (beklenmeyen regulatory)";
     if (OAL_PTR_NULL != g)
     {

@@ -23,12 +23,16 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/netdevice.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/spmi.h>
+#include <net/net_namespace.h>
 #include "../../misc/kk-faz4.h"
+#include "../../misc/kk-fcp.h"
+#include "../../misc/kk-fcp-karar.h"
 #include "kk-abb-oy-karar.h"
 
 /* PERI CRG (fff35000) */
@@ -481,9 +485,82 @@ static void kk_usb_vbus_ayarla(void *ctx, int vbus)
 		   OTG_CTRL0, CTRL0_SESSVLD, c0);
 	mutex_unlock(&k->bc_kilit);
 }
+
+/*
+ * G183-C: USB gadget kilidi (abb kilidi modeli).
+ * usb0 gadget arayuzu tasiyiciya sahipken (bilgisayar/host bagli) FCP D+/D- anahtari
+ * kesinlikle cevrilmez (-EBUSY).
+ */
+static bool kk_usb_gadget_yapilandirildi(void *ctx)
+{
+	struct net_device *nd;
+	bool aktif = false;
+
+	(void)ctx;
+	nd = dev_get_by_name(&init_net, "usb0");
+	if (nd) {
+		aktif = netif_carrier_ok(nd);
+		dev_put(nd);
+	}
+	return aktif;
+}
+
+/*
+ * G183-C: 9 V FCP D+/D- izolasyon/VDP_SRC kancasi (ONAY-LISTESI.md M2-M5).
+ * Calisma zamaninda KAPALI (KK_FCP_MUX_ETKIN == 0 -> mutlak -EPERM, 0 yazma).
+ */
+static int kk_usb_fcp_mux(void *ctx, bool ac)
+{
+	struct kk_usb *k = ctx;
+	u32 v, geri;
+
+	if (!ac) {
+		if (!KK_FCP_MUX_ETKIN)
+			return 0;
+		mutex_lock(&k->bc_kilit);
+		if (kk_otg_okunur(k)) {
+			v = readl(k->otg + KK_F4_BC_CTRL5) & ~(KK_F4_BC5_CHRG_SEL | KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN);
+			writel(v, k->otg + KK_F4_BC_CTRL5);
+			geri = readl(k->otg + KK_F4_BC_CTRL5);
+			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL5=0x%08x\n", geri);
+			v = readl(k->otg + KK_F4_BC_CTRL4) | KK_F4_BC4_SUSPENDM;
+			writel(v, k->otg + KK_F4_BC_CTRL4);
+			writel(0, k->otg + KK_F4_BC_CTRL3);
+			geri = readl(k->otg + KK_F4_BC_CTRL3);
+			dev_info(k->dev, "kk: usb: fcp-mux kapat BC_CTRL3=0x%08x\n", geri);
+		}
+		mutex_unlock(&k->bc_kilit);
+		return 0;
+	}
+
+	if (!KK_FCP_MUX_ETKIN)
+		return -EPERM;
+	if (kk_usb_gadget_yapilandirildi(k))
+		return -EBUSY;
+	if (!kk_faz4_dcp_kesin())
+		return -EPERM;
+
+	mutex_lock(&k->bc_kilit);
+	if (!kk_otg_okunur(k)) {
+		mutex_unlock(&k->bc_kilit);
+		return -ENODEV;
+	}
+	kk_rmw_otg(k, "fcp-mux CTRL2 vbusvld=0 (DCP)", OTG_CTRL2, CTRL2_VBUSVLD, 0);
+	kk_rmw_otg(k, "fcp-mux CTRL0 sessvld=0 (DCP)", OTG_CTRL0, CTRL0_SESSVLD, 0);
+	writel(KK_F4_BC3_MODE, k->otg + KK_F4_BC_CTRL3);
+	v = (readl(k->otg + KK_F4_BC_CTRL5) & ~KK_F4_BC5_CHRG_SEL) |
+	    KK_F4_BC5_SRC_EN | KK_F4_BC5_DET_EN;
+	writel(v, k->otg + KK_F4_BC_CTRL5);
+	geri = readl(k->otg + KK_F4_BC_CTRL5);
+	dev_info(k->dev, "kk: usb: fcp-mux ac BC_CTRL5=0x%08x\n", geri);
+	mutex_unlock(&k->bc_kilit);
+	return 0;
+}
 #else
 static int kk_usb_bc_calistir(void *ctx) { return -1; }
 static void kk_usb_vbus_ayarla(void *ctx, int vbus) { }
+static bool kk_usb_gadget_yapilandirildi(void *ctx) { return true; }
+static int kk_usb_fcp_mux(void *ctx, bool ac) { return ac ? -EPERM : 0; }
 #endif
 
 static int kk_usb_probe(struct platform_device *pdev)
@@ -534,6 +611,7 @@ static int kk_usb_probe(struct platform_device *pdev)
 	kk_usb_bc_calistir(k);
 	kk_faz4_bc_kaydet(kk_usb_bc_calistir, k);
 	kk_faz4_vbus_kaydet(kk_usb_vbus_ayarla, k);
+	kk_fcp_mux_kaydet(kk_usb_fcp_mux, kk_usb_gadget_yapilandirildi, k);
 
 	if (device_create_file(dev, &dev_attr_dokum))	/* G114 d1 */
 		dev_warn(dev, "kk: usb: dokum dosyasi olusturulamadi\n");
@@ -543,6 +621,7 @@ static int kk_usb_probe(struct platform_device *pdev)
 
 	ret = of_platform_populate(np, NULL, NULL, dev);
 	if (ret) {
+		kk_fcp_mux_birak();
 		kk_faz4_vbus_birak();
 		kk_faz4_bc_birak();
 		return dev_err_probe(dev, ret, "kk: usb: dwc3 cocugu olusturulamadi\n");
@@ -553,6 +632,7 @@ static int kk_usb_probe(struct platform_device *pdev)
 
 static void kk_usb_remove(struct platform_device *pdev)
 {
+	kk_fcp_mux_birak();
 	kk_faz4_vbus_birak();
 	kk_faz4_bc_birak();
 	of_platform_depopulate(&pdev->dev);

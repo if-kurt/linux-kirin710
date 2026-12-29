@@ -13,6 +13,8 @@ int kk_fcp_bagla(struct device *dev, void *ctx,
 		 int (*oku)(void *ctx, u8 reg, u8 *val),
 		 int (*yaz)(void *ctx, u8 reg, u8 val));
 void kk_fcp_ayir(void);
+void kk_fcp_mux_kaydet(int (*fn)(void *ctx, bool ac), bool (*gadget_fn)(void *ctx), void *ctx);
+void kk_fcp_mux_birak(void);
 bool kk_fcp_aktif(void);
 int kk_fcp_ichg_tavan_ma(void);
 void kk_fcp_sigorta(void);
@@ -21,6 +23,9 @@ static inline int kk_fcp_bagla(struct device *dev, void *ctx,
 			       int (*oku)(void *ctx, u8 reg, u8 *val),
 			       int (*yaz)(void *ctx, u8 reg, u8 val)) { return 0; }
 static inline void kk_fcp_ayir(void) { }
+static inline void kk_fcp_mux_kaydet(int (*fn)(void *ctx, bool ac),
+				     bool (*gadget_fn)(void *ctx), void *ctx) { }
+static inline void kk_fcp_mux_birak(void) { }
 static inline bool kk_fcp_aktif(void) { return false; }
 static inline int kk_fcp_ichg_tavan_ma(void) { return KK_HI_ICHG_TAVAN; }
 static inline void kk_fcp_sigorta(void) { }

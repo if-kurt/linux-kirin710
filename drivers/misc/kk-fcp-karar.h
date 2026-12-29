@@ -61,6 +61,14 @@ typedef uint32_t u32;
 #define KK_FCP_REG_ADC_DATA1	0xB3u	/* salt okuma: [3:0] ust 4 bit */
 #define KK_FCP_REG_ADC_DATA0	0xB4u	/* salt okuma: [7:0] alt 8 bit */
 #define KK_FCP_REG_OVP		0xE0u	/* F9: [4:1] UVP/OVP ayari */
+#define KK_FCP_REG_APPLE_DET	0xE1u	/* G183-C M1: b2=APPLE_DETECT (calisma zamaninda KAPALI) */
+#define KK_FCP_APPLE_DET_BIT	0x04u
+
+/*
+ * G183-C: D+/D- FCP anahtar/izolasyon kapisi (M1: hi6523 0xE1 b2 + M2-M5: otg_bc).
+ * Plan onayi gelene dek derleme/calisma zamaninda KESINLIKLE KAPALI (= 0).
+ */
+#define KK_FCP_MUX_ETKIN	0
 
 /* Bit maskeleri (4.9 soc_schargerV300_interface.h birebir) */
 #define KK_FCP_CNTL_SNDCMD	0x01u
@@ -162,6 +170,20 @@ static inline bool kk_fcp_slave_addr_izinli(u8 saddr)
 	return false;
 }
 
+static inline int kk_fcp_mux_izin(bool mux_etkin, bool dcp_kesin,
+				  bool gadget_yapilandirildi, bool otg_aktif)
+{
+	if (!mux_etkin)
+		return -EPERM;
+	if (otg_aktif)
+		return -EPERM;
+	if (gadget_yapilandirildi)
+		return -EBUSY;
+	if (!dcp_kesin)
+		return -EPERM;
+	return 0;
+}
+
 static inline bool kk_fcp_yaz_izinli_reg(u8 reg)
 {
 	switch (reg) {
@@ -185,6 +207,8 @@ static inline bool kk_fcp_yaz_izinli_reg(u8 reg)
 	case KK_FCP_REG_IIN:
 	case KK_FCP_REG_ICHG:
 		return true;
+	case KK_FCP_REG_APPLE_DET:
+		return KK_FCP_MUX_ETKIN != 0;
 	default:
 		return false;
 	}
@@ -234,6 +258,8 @@ static inline int kk_fcp_yaz_denetle(u8 reg, u8 val, u8 son_slave_addr)
 		return (((val >> 2) & 0x1Fu) <= KK_FCP_IIN_KOD_MAX) ? 0 : -EPERM;
 	case KK_FCP_REG_ICHG:
 		return ((val & 0x1Fu) <= KK_FCP_ICHG_KOD_MAX) ? 0 : -EPERM;
+	case KK_FCP_REG_APPLE_DET:
+		return KK_FCP_MUX_ETKIN ? 0 : -EPERM;
 	default:
 		/* 0x92 VTERM, 0x0C IRQ0 ve liste disi tum adresler RED */
 		return -EPERM;

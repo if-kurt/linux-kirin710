@@ -78,6 +78,12 @@ struct kk_fcp_dur {
 	bool son_vbus_var, son_dcp, son_therm, son_dpm;
 	const char *son_neden;
 	u32 yazma_say, red_say, geri_hata_say, sifirlama_say;
+	/* G183-C: D+/D- FCP anahtar/izolasyon (calisma zamaninda KAPALI) */
+	int (*mux_fn)(void *ctx, bool ac);
+	bool (*gadget_fn)(void *ctx);
+	void *mux_ctx;
+	bool mux_acik;
+	u32 mux_yazma_say, mux_red_say;
 	struct kk_fcp_yaz_kayit log[KK_FCP_LOG_N];
 	u32 log_i;
 };
@@ -300,11 +306,77 @@ static int kk_fcp_slave_yaz(u8 saddr, u8 val)
 	return -EIO;
 }
 
+static bool kk_fcp_gadget_aktif_mi(void)
+{
+	bool (*gfn)(void *ctx) = READ_ONCE(g_fcp.gadget_fn);
+	void *gctx = READ_ONCE(g_fcp.mux_ctx);
+
+	smp_rmb();
+	return gfn ? gfn(gctx) : true; /* guvenli varsayilan: bilinmiyorsa kilitli */
+}
+
+/* G183-C: D+/D- anahtar + APPLE_DETECT kapat/ac (calisma zamaninda KAPALI) */
+static int kk_fcp_mux_ayarla(bool ac, bool dcp_kesin)
+{
+	int (*mfn)(void *ctx, bool ac) = READ_ONCE(g_fcp.mux_fn);
+	void *mctx = READ_ONCE(g_fcp.mux_ctx);
+	int r;
+
+	smp_rmb();
+	if (!ac) {
+		if (!g_fcp.mux_acik)
+			return 0;
+		if (mfn)
+			(void)mfn(mctx, false);
+		if (KK_FCP_MUX_ETKIN)
+			(void)kk_fcp_yaz_maske(KK_FCP_REG_APPLE_DET,
+					       KK_FCP_APPLE_DET_BIT,
+					       KK_FCP_APPLE_DET_BIT, false);
+		g_fcp.mux_acik = false;
+		return 0;
+	}
+
+	r = kk_fcp_mux_izin(KK_FCP_MUX_ETKIN != 0, dcp_kesin,
+			    kk_fcp_gadget_aktif_mi(), false);
+	if (r) {
+		g_fcp.mux_red_say++;
+		return r;
+	}
+	if (!mfn) {
+		g_fcp.mux_red_say++;
+		return -ENODEV;
+	}
+	r = mfn(mctx, true);
+	if (r) {
+		g_fcp.mux_red_say++;
+		return r;
+	}
+	r = kk_fcp_yaz_maske(KK_FCP_REG_APPLE_DET, KK_FCP_APPLE_DET_BIT, 0x00u, true);
+	if (r) {
+		(void)mfn(mctx, false);
+		g_fcp.mux_red_say++;
+		return r;
+	}
+	g_fcp.mux_acik = true;
+	g_fcp.mux_yazma_say++;
+	return 0;
+}
+
 /* Faz 5a: 4.9 hi6523_fcp_adapter_detect + 9 V yetenek kontrolu */
 static int kk_fcp_algila(void)
 {
 	u8 st = 0, d60 = 0, id0 = 0, cap = 0, maxv = 0;
 	int i, r;
+
+	/* G183-C: mux acilisi (KK_FCP_MUX_ETKIN=0 iken -EPERM doner, 0 yazma) */
+	if (KK_FCP_MUX_ETKIN) {
+		r = kk_fcp_mux_ayarla(true, g_fcp.son_dcp);
+		if (r)
+			return r;
+	} else {
+		/* Negatif yol denetimi: kilit aktif, 0 yazma */
+		(void)kk_fcp_mux_ayarla(true, g_fcp.son_dcp);
+	}
 
 	r = kk_fcp_oku_tek(KK_FCP_REG_STATUIS, &st);
 	if (r)
@@ -361,6 +433,7 @@ static int kk_fcp_algila(void)
 temizle:
 	(void)kk_fcp_yaz_tek(KK_FCP_REG_CNTL, 0x00u, false);
 	(void)kk_fcp_yaz_tek(KK_FCP_REG_CTRL, 0x00u, false);
+	(void)kk_fcp_mux_ayarla(false, false);
 	return r;
 }
 
@@ -400,12 +473,13 @@ static void kk_fcp_sifirla_5v_kilitli(const char *neden, bool kilitle)
 		(void)kk_fcp_yaz_maske(KK_FCP_REG_VBUS_VSET, 0x03u, 0x00u, false);
 	}
 
-	/* 4) FCP master reset + kapat + soft reset */
+	/* 4) FCP master reset + kapat + soft reset + D+/D- USB PHY geri donus */
 	(void)kk_fcp_yaz_tek(KK_FCP_REG_CNTL, KK_FCP_CNTL_ENABLE | KK_FCP_CNTL_MSTR_RST, false);
 	msleep(25);
 	(void)kk_fcp_yaz_tek(KK_FCP_REG_CNTL, 0x00u, false);
 	(void)kk_fcp_yaz_tek(KK_FCP_REG_CTRL, 0x00u, false);
 	(void)kk_fcp_yaz_tek(KK_FCP_REG_SOFT_RST, 0x04u, false);
+	(void)kk_fcp_mux_ayarla(false, false);
 
 	g_fcp.sifirlama_say++;
 	g_fcp.oturum_kilitli = kilitle;
@@ -617,14 +691,21 @@ static void kk_fcp_iz_fn(struct work_struct *w)
 	/* Yalniz istek aciksa veya 9 V etkinse VBUS ADC + karar motorunu calistir */
 	kk_fcp_telemetri_tazele(&g, g_fcp.hizli_sarj_istek || g_fcp.durum == KK_FCP_AKTIF_9V);
 
-	/* Kablo cikinca oturum kilidi ve FCP algilama sifirlanir */
+	/* Kablo cikinca oturum kilidi, mux ve FCP algilama sifirlanir */
 	if (!g.vbus_var) {
+		(void)kk_fcp_mux_ayarla(false, false);
 		g_fcp.oturum_kilitli = false;
 		g_fcp.fcp_algilandi = false;
 		g_fcp.fcp_denendi = false;
 		g_fcp.son_vbus_mv = 0;
 		if (g_fcp.durum == KK_FCP_KILITLI_5V)
 			g_fcp.durum = KK_FCP_KAPALI_5V;
+	}
+
+	/* G183-C negatif kilit: DCP degilse veya gadget aktifse mux asla acilmaz */
+	if (g_fcp.hizli_sarj_istek && g.vbus_var && !g.dcp_kesin && !g_fcp.fcp_denendi) {
+		g_fcp.fcp_denendi = true;
+		(void)kk_fcp_mux_ayarla(true, false);
 	}
 
 	/* Faz 5a: DCP varken ve istek aciksa bir kez FCP algila */
@@ -703,6 +784,22 @@ void kk_fcp_ayir(void)
 	mutex_unlock(&g_fcp.mtx);
 }
 EXPORT_SYMBOL_GPL(kk_fcp_ayir);
+
+void kk_fcp_mux_kaydet(int (*fn)(void *ctx, bool ac), bool (*gadget_fn)(void *ctx), void *ctx)
+{
+	WRITE_ONCE(g_fcp.mux_ctx, ctx);
+	WRITE_ONCE(g_fcp.gadget_fn, gadget_fn);
+	smp_wmb();
+	WRITE_ONCE(g_fcp.mux_fn, fn);
+}
+EXPORT_SYMBOL_GPL(kk_fcp_mux_kaydet);
+
+void kk_fcp_mux_birak(void)
+{
+	WRITE_ONCE(g_fcp.mux_fn, NULL);
+	WRITE_ONCE(g_fcp.gadget_fn, NULL);
+}
+EXPORT_SYMBOL_GPL(kk_fcp_mux_birak);
 
 bool kk_fcp_aktif(void)
 {
@@ -812,7 +909,8 @@ static ssize_t durum_show(struct kobject *k, struct kobj_attribute *a, char *buf
 	n = sysfs_emit(buf,
 		       "durum=%d etiket=%s istek=%u kilit=%u dcp=%u fcp=%u vbus_var=%u vbus_mv=%d "
 		       "iin_ma=%d ichg_ma=%d ibat_ma=%d vbat_mv=%d pil_mc=%d chip_mc=%d soc_mc=%d "
-		       "therm=%u dpm=%u neden=%s yazma=%u red=%u geri_hata=%u sifirlama=%u nabiz_say=%u\n",
+		       "therm=%u dpm=%u neden=%s yazma=%u red=%u geri_hata=%u sifirlama=%u nabiz_say=%u "
+		       "mux_etkin=%u mux_acik=%u mux_yazma=%u mux_red=%u gadget_kilit=%u\n",
 		       g_fcp.durum, et, g_fcp.hizli_sarj_istek, g_fcp.oturum_kilitli,
 		       g_fcp.son_dcp, g_fcp.fcp_algilandi, g_fcp.son_vbus_var, g_fcp.son_vbus_mv,
 		       g_fcp.son_iin_ma, g_fcp.son_ichg_ma, g_fcp.son_ibat_ma, g_fcp.son_vbat_mv,
@@ -820,7 +918,10 @@ static ssize_t durum_show(struct kobject *k, struct kobj_attribute *a, char *buf
 		       g_fcp.son_therm, g_fcp.son_dpm,
 		       g_fcp.son_neden ? g_fcp.son_neden : "-",
 		       g_fcp.yazma_say, g_fcp.red_say, g_fcp.geri_hata_say,
-		       g_fcp.sifirlama_say, g_fcp.nabiz_say);
+		       g_fcp.sifirlama_say, g_fcp.nabiz_say,
+		       (u32)KK_FCP_MUX_ETKIN, g_fcp.mux_acik ? 1u : 0u,
+		       g_fcp.mux_yazma_say, g_fcp.mux_red_say,
+		       kk_fcp_gadget_aktif_mi() ? 1u : 0u);
 	mutex_unlock(&g_fcp.mtx);
 	return n;
 }

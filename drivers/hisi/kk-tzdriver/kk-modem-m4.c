@@ -1321,10 +1321,31 @@ ssize_t kk_tz_m4_store(const char *buf, size_t len)
 	} else if (sysfs_streq(buf, "adq_doldur")) {
 		ret = m4_adq_doldur_ic();
 	} else if (sysfs_streq(buf, "durdur")) {
-		if (g_m4.durum == KK_M4_KAPALI)
+		if (g_m4.durum == KK_M4_KAPALI) {
 			ret = -EINVAL;
-		else
+		} else {
+#ifndef CONFIG_KK_MODEM_M4_SAHTE
+			/*
+			 * G186-B.1: CCPU bu acilista yuklendiyse PERDIS0/DMA serbest birakma
+			 * IPF/PSAM saatini ve CCPU'nun bagli oldugu halkalari bozar (2. acilista rx=0).
+			 * Yalniz rmnet0 kapatilir; IPF/PSAM saat ve DMA halkalari aynen korunur.
+			 */
+			extern bool kk_tz_ccpu_yuklendi(void);
+
+			if (kk_tz_ccpu_yuklendi()) {
+#ifdef CONFIG_KK_MODEM_M4B
+				if (g_m4.netdev)
+					m4b_rmnet_kapat_ic();
+#endif
+				pr_info("kk_m4: durdur: CCPU yuklu -> IPF saat ve DMA halkalari korundu (rmnet0 kapali)\n");
+				ret = 0;
+			} else {
+				ret = m4_durdur_ic();
+			}
+#else
 			ret = m4_durdur_ic();
+#endif
+		}
 #ifdef CONFIG_KK_MODEM_M4B
 	} else if (sysfs_streq(buf, "rmnet_ac")) {
 		ret = m4b_rmnet_ac_ic();

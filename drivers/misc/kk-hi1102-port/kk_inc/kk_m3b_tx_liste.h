@@ -367,6 +367,13 @@ static const char *kk_m3c_cfg(unsigned int id, unsigned int frw_vap, const unsig
 	case 2001: *sinif = "cfg 2001 USR_INFO_SYN"; return ul == 12 ? NULL : "USR_INFO_SYN boy";
 	case 2002: *sinif = "cfg 2002 USER_ASOC_STATE_SYN"; return ul == 4 ? NULL : "USER_ASOC_STATE_SYN boy";
 	case 2005: *sinif = "cfg 2005 USER_RATE_SYN"; return ul == 104 ? NULL : "USER_RATE_SYN boy";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+	case 2006:	/* G185/G186: WLAN_CFGID_UPDATE_OPMODE (mac_user_opmode_stru = 8 B, AP VHT istemci ASSOC/opmode) */
+		*sinif = "ap: cfg 2006 UPDATE_OPMODE";
+		if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+			return "ap UPDATE_OPMODE kapali";
+		return ul == 8 ? NULL : "ap UPDATE_OPMODE boy 8 degil";
+#endif
 	case 2007: *sinif = "cfg 2007 USER_CAP_SYN"; return ul == 8 ? NULL : "USER_CAP_SYN boy";
 	case 2008:	/* SUSPEND_ACTION_SYN: yalnız uyanık (in_suspend 0) */
 		*sinif = "cfg 2008 SUSPEND_ACTION_SYN";
@@ -446,6 +453,25 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 		case 2: *sinif = "WLAN_CTX 2 NOTIFY_ALG_ADD_USER"; return pl == 80 ? NULL : "NOTIFY_ALG_ADD_USER boy";
 		case 3: *sinif = "WLAN_CTX 3 DEL_USER"; return pl == 80 ? NULL : "DEL_USER boy";
 		case 4: *sinif = "WLAN_CTX 4 BA_SYNC"; return pl == KK_M3C_BA_SYNC_BOY ? NULL : "BA_SYNC boy (4.9 duzeni)";
+#ifdef CONFIG_KK_HI1102_M3C_AP
+		case 9:		/* G185/G186: DMAC_WLAN_CTX_EVENT_SUB_TYPE_RESET_PSM (u16 user_id = 2 B, AP AUTH/ASSOC) */
+			*sinif = "ap: WLAN_CTX 9 RESET_PSM"; *gizli = 0;
+			if (!kk_m3c_ap_aktif())
+				return "ap RESET_PSM AP aktif degil";
+			return pl == 2 ? NULL : "ap RESET_PSM boy 2 degil";
+		case 17:	/* G185/G186: DMAC_WALN_CTX_EVENT_SUB_TYPR_SELECT_CHAN (dmac_set_chan_stru = 32 B, hmac_chan_sync AP ASSOC) */
+			*sinif = "ap: WLAN_CTX 17 SELECT_CHAN"; *gizli = 0;
+			if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+				return "ap SELECT_CHAN kapali";
+			if (pl != 32)
+				return "ap SELECT_CHAN boy 32 degil";
+			return kk_ap_kanal_izinli(p[1], p[0]) ? NULL : "ap SELECT_CHAN DFS/TR disi kanal";
+		case 22:	/* G185/G186: DMAC_WLAN_CTX_EVENT_SUB_TYPE_PSM_OPMODE_NOTIFY (u16 user_id = 2 B, AP VHT opmode) */
+			*sinif = "ap: WLAN_CTX 22 PSM_OPMODE_NOTIFY"; *gizli = 0;
+			if (!READ_ONCE(kk_m3c_ap_ac) || !kk_m3c_ap_aktif())
+				return "ap PSM_OPMODE_NOTIFY kapali";
+			return pl == 2 ? NULL : "ap PSM_OPMODE_NOTIFY boy 2 degil";
+#endif
 		case 10:	/* JOIN_SET_REG {bssid[6] @0, beacon_period, kanal {num @8, band @9, ..}, .., ssid[33] @20} */
 			*sinif = "WLAN_CTX 10 JOIN_SET_REG";
 			if (pl != 56) return "JOIN_SET_REG boy";
@@ -606,6 +632,11 @@ static const char *kk_m3c_tx_izinli(unsigned int ext_len, const void *pay, unsig
 			if ((d[KK_M3C_FC + 1] & 3) == 2 && kk_m3c_ap_aktif() && READ_ONCE(kk_m3c_ap_ac)) {
 				if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A2))
 					return "ap HOST_DRX addr2 kendi MAC degil";
+				/* G185/G186: AP W2W istemciden-istemciye / broadcast yankisini (A3 != kendi MAC) DUR olmadan dusur */
+				if (!kk_m3c_kendi_mac_mi(d + KK_M3C_A3)) {
+					*sinif = "ap: HOST_DRX w2w dusur";
+					return kk_m3c_dusur_neden;
+				}
 				if (gl < 8 || g[0] != 0xaa || g[1] != 0xaa || g[2] != 0x03 || g[3] || g[4] || g[5])
 					return "ap HOST_DRX LLC/SNAP degil";
 				n = kk_m3c_l3_izinli_dst((g[6] << 8) | g[7], g + 8, gl - 8, d + KK_M3C_A3, d + KK_M3C_A1, &s);

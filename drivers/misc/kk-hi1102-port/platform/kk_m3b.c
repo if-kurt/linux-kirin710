@@ -63,16 +63,16 @@ static struct task_struct *kk_yokla_ts, *kk_bas_ts;
 static bool kk_baslatildi;
 
 /* sayaçlar (sysfs durum + dur ölçütleri) */
-atomic_t kk_m3b_tx_izin = ATOMIC_INIT(0), kk_m3b_tx_red = ATOMIC_INIT(0);
+atomic_t kk_m3b_tx_izin = ATOMIC_INIT(0), kk_m3b_tx_red = ATOMIC_INIT(0), kk_m3b_tx_engel = ATOMIC_INIT(0);
 atomic_t kk_m3b_xmit_dusen = ATOMIC_INIT(0), kk_m3b_tarama_istek = ATOMIC_INIT(0);
 atomic_t kk_m3b_tarama_ssid_atilan = ATOMIC_INIT(0), kk_m3b_tarama_red = ATOMIC_INIT(0);
 atomic_t kk_m3b_isr_tur = ATOMIC_INIT(0), kk_m3b_isr_hata = ATOMIC_INIT(0), kk_m3b_msg_red_n = ATOMIC_INIT(0);
 /* G56 M3b-2: cali (D2H CALI_TO_HMAC) ve koruma sayaçları */
 static atomic_t kk_cali_paket = ATOMIC_INIT(0), kk_cali_bayt = ATOMIC_INIT(0), kk_cali_tamam = ATOMIC_INIT(0);
 static atomic_t kk_cali_dusen = ATOMIC_INIT(0), kk_koruma_n = ATOMIC_INIT(0);
-/* G61-4: log hiz siniri (kk_m3b_log.h) ve hiz sayaclari (sysfs hiz). Sayaclar yalniz say; kmsg'ye paket basina satir basmaz. */
+/* G61-4 / G186-A.2: log hiz siniri (kk_m3b_log.h) ve hiz sayaclari (sysfs hiz). */
 atomic_t kk_log_bast_top = ATOMIC_INIT(0);
-static struct kk_log_s kk_log_m3c_tx[KK_LOG_SLOT], kk_log_tx[KK_LOG_SLOT], kk_log_xmit, kk_log_cali, kk_log_cali_dus;
+static struct kk_log_s kk_log_m3c_tx[KK_LOG_SLOT], kk_log_tx[KK_LOG_SLOT], kk_log_tx_engel[KK_LOG_SLOT], kk_log_xmit, kk_log_cali, kk_log_cali_dus;
 static atomic64_t kk_hiz_rx_bayt = ATOMIC64_INIT(0), kk_hiz_tx_bayt = ATOMIC64_INIT(0);
 static atomic_t kk_hiz_rx_paket = ATOMIC_INIT(0), kk_hiz_tx_paket = ATOMIC_INIT(0);
 static atomic_t kk_hiz_rx_akt = ATOMIC_INIT(0), kk_hiz_tx_akt = ATOMIC_INIT(0);
@@ -416,18 +416,28 @@ int kk_m3b_tx_kapi(unsigned int main_type, unsigned int sub_type, unsigned int e
 	}
 #endif
 	if (neden) {
-		n = atomic_inc_return(&kk_m3b_tx_red);
+		unsigned int frw0 = pay_len > 1 ? ((const u8 *)pay)[0] : 0;
+		unsigned int frw1 = pay_len > 1 ? ((const u8 *)pay)[1] : 0;
+		unsigned int cfgid = (ext_len == 3 && pay_len > 4 && frw0 == 1 && frw1 == 2) ?
+				     (((const u8 *)pay)[3] | ((const u8 *)pay)[4] << 8) : 0xffff;
+
+		atomic_inc(&kk_m3b_tx_red);
+		n = atomic_inc_return(&kk_m3b_tx_engel);
+		/*
+		 * G186-A.2: Beyaz liste disi komut cipe GONDERILMEZ ama SDIO kapatilmaz (DUR yok);
+		 * hiz sinirli kayit + sysfs sayaci (/sys/kernel/kk_m3b/tx_engel).
+		 * SDIO kapatma yalniz gercek baglanti hatasinda (CRC, zaman asimi vb.) kalir.
+		 */
+		if (kk_log_izin(kk_log_slot(kk_log_tx_engel, frw0 * 31u + frw1 + (cfgid & 0xffu)),
+				KK_LOG_ILK, KK_LOG_ARALIK_S, &bast)) {
 #ifdef CONFIG_KK_HI1102_M3C
-		/* G57 M3c: RED satirinda yalniz frw ve (SYN_CFG ise) cfg-id; yuk basilmaz (cerceve adres / SSID / anahtar icerebilir) */
-		pr_err("kk: m3b: HCC tx RED #%d: ana %u alt %u ext %u len %u: %s; frw %u/%u cfg %u (yuk basilmaz)\n", n, main_type, sub_type,
-		       ext_len, pay_len, neden, pay_len > 1 ? ((const u8 *)pay)[0] : 0, pay_len > 1 ? ((const u8 *)pay)[1] : 0,
-		       (ext_len == 3 && pay_len > 4 && ((const u8 *)pay)[0] == 1 && ((const u8 *)pay)[1] == 2) ?
-		       (((const u8 *)pay)[3] | ((const u8 *)pay)[4] << 8) : 0xffff);
+			pr_warn("kk: m3b: HCC tx ENGELLENDI #%d (+%d bastirildi): ana %u alt %u ext %u len %u: %s; frw %u/%u cfg %u (yuk basilmaz; SDIO acik)\n",
+				n, bast, main_type, sub_type, ext_len, pay_len, neden, frw0, frw1, cfgid);
 #else
-		pr_err("kk: m3b: HCC tx RED #%d: ana %u alt %u ext %u len %u: %s; ilk %u B: %*phN\n", n, main_type, sub_type, ext_len, pay_len,
-		       neden, min(pay_len, 48u), (int)min(pay_len, 48u), pay);
+			pr_warn("kk: m3b: HCC tx ENGELLENDI #%d (+%d bastirildi): ana %u alt %u ext %u len %u: %s; frw %u/%u cfg %u (SDIO acik)\n",
+				n, bast, main_type, sub_type, ext_len, pay_len, neden, frw0, frw1, cfgid);
 #endif
-		kk_m3b_dur("HCC tx beyaz liste disi");
+		}
 		return -EPERM;
 	}
 	n = atomic_inc_return(&kk_m3b_tx_izin);
@@ -1044,13 +1054,18 @@ int kk_m3b_baslat(struct sdio_func *f)
 
 static ssize_t durum_show(struct kobject *k, struct kobj_attribute *a, char *b)
 {
-	return sysfs_emit(b, "asama=%s adim='%s' dur=%d neden='%s' tx_izin=%d tx_red=%d h2d_msg_red=%d xmit_dusen=%d tarama_istek=%d tarama_ssid_atilan=%d tarama_red=%d isr_tur=%d isr_hata=%d cali_paket=%d cali_bayt=%d cali_tamam=%d cali_dusen=%d koruma=%d\n",
+	return sysfs_emit(b, "asama=%s adim='%s' dur=%d neden='%s' tx_izin=%d tx_red=%d tx_engel=%d h2d_msg_red=%d xmit_dusen=%d tarama_istek=%d tarama_ssid_atilan=%d tarama_red=%d isr_tur=%d isr_hata=%d cali_paket=%d cali_bayt=%d cali_tamam=%d cali_dusen=%d koruma=%d\n",
 		kk_asama_ad[kk_asama], kk_asama_ad_adim, kk_m3b_durdu(), kk_dur_neden, atomic_read(&kk_m3b_tx_izin),
-		atomic_read(&kk_m3b_tx_red), atomic_read(&kk_m3b_msg_red_n), atomic_read(&kk_m3b_xmit_dusen),
+		atomic_read(&kk_m3b_tx_red), atomic_read(&kk_m3b_tx_engel), atomic_read(&kk_m3b_msg_red_n), atomic_read(&kk_m3b_xmit_dusen),
 		atomic_read(&kk_m3b_tarama_istek), atomic_read(&kk_m3b_tarama_ssid_atilan), atomic_read(&kk_m3b_tarama_red),
 		atomic_read(&kk_m3b_isr_tur), atomic_read(&kk_m3b_isr_hata), atomic_read(&kk_cali_paket), atomic_read(&kk_cali_bayt),
 		atomic_read(&kk_cali_tamam), atomic_read(&kk_cali_dusen), atomic_read(&kk_koruma_n));
 }
+static ssize_t tx_engel_show(struct kobject *k, struct kobj_attribute *a, char *b)
+{
+	return sysfs_emit(b, "%d\n", atomic_read(&kk_m3b_tx_engel));
+}
+static struct kobj_attribute kk_tx_engel_attr = __ATTR_RO(tx_engel);
 static ssize_t hiz_show(struct kobject *k, struct kobj_attribute *a, char *b)
 {
 	unsigned int hz, bit, tm;
@@ -1244,6 +1259,8 @@ static int __init kk_m3b_sysfs(void)
 
 	if (!k || sysfs_create_file(k, &kk_durum_attr.attr))
 		pr_warn("kk: m3b: sysfs yok\n");
+	if (k && sysfs_create_file(k, &kk_tx_engel_attr.attr))
+		pr_warn("kk: m3b: tx_engel sysfs yok\n");
 	if (k && sysfs_create_file(k, &kk_hiz_attr.attr))
 		pr_warn("kk: m3b: hiz sysfs yok\n");
 	if (k && sysfs_create_file(k, &kk_tx_attr.attr))

@@ -62,9 +62,15 @@ struct kk_fcp_dur {
 	bool oturum_kilitli;
 	bool fcp_algilandi;
 	bool fcp_denendi;
+	u8 fcp_deneme_say;	/* G186-C.1: takis basina en cok KK_FCP_DENEME_MAX (2) deneme */
 	bool ovp_akim_kuruldu;
 	u8 son_slave_addr;
 	u8 chip_ver;
+	/* G186-C.2: canli ic direnc (R) tahmini (varsayilan 170 mOhm) ve dinlenmis gerilim */
+	int r_mohm;
+	bool onceki_pil_var;
+	int onceki_vbat_mv, onceki_ibat_ma;
+	int son_v_dinlenik_mv, son_ust_mv;
 	/* 9 V oncesi kaydedilen 5 V yazmac degerleri */
 	bool kayit_var;
 	u8 k_ovp_e0, k_vset_a0, k_b62, k_b64, k_b71, k_b95, k_iin_60, k_ichg_91;
@@ -102,6 +108,8 @@ static struct kk_fcp_dur g_fcp = {
 	.son_chip_mc = -999000,
 	.son_soc_mc = -999000,
 	.son_e1_reg = -1,
+	.r_mohm = KK_FCP_R_VARSAYILAN_MOHM,
+	.son_ust_mv = 4284,
 };
 
 static void kk_fcp_log_ekle(u8 reg, u8 once, u8 istenen, u8 sonra, int rc)
@@ -652,12 +660,29 @@ static void kk_fcp_telemetri_tazele(struct kk_fcp_girdi *g, bool adc_oku)
 
 	r_pil = kk_sensor_pil(&vbat, &ibat, &pil_mc, &pil_ok);
 	if (!r_pil) {
+		if (g_fcp.onceki_pil_var) {
+			int dv = vbat - g_fcp.onceki_vbat_mv;
+			int di = ibat - g_fcp.onceki_ibat_ma;
+			int yeni_r = kk_fcp_r_tahmin_guncelle(g_fcp.r_mohm, dv, di);
+
+			if (yeni_r != g_fcp.r_mohm) {
+				pr_info("kk_fcp: canli R tahmini %d -> %d mOhm (dv=%d mV di=%d mA)\n",
+					g_fcp.r_mohm, yeni_r, dv, di);
+				g_fcp.r_mohm = yeni_r;
+			}
+		}
+		g_fcp.onceki_vbat_mv = vbat;
+		g_fcp.onceki_ibat_ma = ibat;
+		g_fcp.onceki_pil_var = true;
 		g->vbat_mv = vbat;
+		g->ibat_ma = ibat;
+		g->r_mohm = g_fcp.r_mohm;
 		g->pil_mc = pil_mc;
 		g->pil_sic_gecerli = pil_ok;
 		g_fcp.son_vbat_mv = vbat;
 		g_fcp.son_ibat_ma = ibat;
 		g_fcp.son_pil_mc = pil_mc;
+		g_fcp.son_v_dinlenik_mv = kk_fcp_dinlenik_mv(vbat, ibat, g_fcp.r_mohm);
 	}
 	r_chip = kk_sensor_sarj_sicaklik(&chip_mc);
 	if (!r_chip && chip_mc > -40000 && chip_mc < 125000) {
@@ -677,6 +702,8 @@ static void kk_fcp_telemetri_tazele(struct kk_fcp_girdi *g, bool adc_oku)
 
 	kk_sarj_fcp_bilgi(&ust_ulasti, &sarj_tik);
 	g->ust_sinir_ulasti = ust_ulasti;
+	g->ust_mv = kk_sarj_ust_mv();
+	g_fcp.son_ust_mv = g->ust_mv;
 
 	/* G182-A.2: cekirdek sarj tiki (<=25s) ve etkinse kullanici nabzi (<=20s) */
 	if (g->mevcut == KK_FCP_AKTIF_9V || g->mevcut == KK_FCP_HAZIRLA_OVP_AKIM) {
@@ -717,14 +744,15 @@ static void kk_fcp_iz_fn(struct work_struct *w)
 		return;
 	}
 
-	/* Yalniz istek aciksa veya 9 V etkinse VBUS ADC + karar motorunu calistir */
-	kk_fcp_telemetri_tazele(&g, g_fcp.hizli_sarj_istek || g_fcp.durum == KK_FCP_AKTIF_9V ||
-				    g_fcp.durum == KK_FCP_HAZIRLA_OVP_AKIM);
+	/* Yalniz DCP'de istek aciksa veya 9 V etkinse VBUS ADC oku (SDP'de 0 I2C yazmasi!) */
+	kk_fcp_telemetri_tazele(&g, g_fcp.durum == KK_FCP_AKTIF_9V ||
+				    g_fcp.durum == KK_FCP_HAZIRLA_OVP_AKIM ||
+				    (g_fcp.hizli_sarj_istek && kk_faz4_dcp_kesin()));
 
 	if (g.vbus_var && g.dcp_kesin && g_fcp.mux_arm)
 		g_fcp.mux_dcp_goruldu = true;
 
-	/* G184-B.1: tek kullanimlik arm durumu (5 dk zaman asimi / DCP sonrasi kablo cikisi) */
+	/* G184-B.1: tek kullanimlik arm durumu (geriye donuk uyumluluk) */
 	arm_e = kk_fcp_mux_arm_karar(g_fcp.mux_arm,
 				     g_fcp.mux_arm && time_after(jiffies, g_fcp.mux_arm_son),
 				     g.vbus_var, g.dcp_kesin,
@@ -736,43 +764,64 @@ static void kk_fcp_iz_fn(struct work_struct *w)
 			arm_e == KK_FCP_ARM_IPTAL_SURE ? "5dk-zaman-asimi" : "kablo-cikti");
 	}
 
-	/* Kablo cikinca oturum kilidi, mux ve FCP algilama sifirlanir */
+	/* Kablo cikinca oturum kilidi, mux, deneme sayaci ve FCP algilama sifirlanir */
 	if (!g.vbus_var) {
 		(void)kk_fcp_mux_ayarla(false, false, false);
 		g_fcp.oturum_kilitli = false;
 		g_fcp.fcp_algilandi = false;
 		g_fcp.fcp_denendi = false;
+		g_fcp.fcp_deneme_say = 0;
 		g_fcp.son_vbus_mv = 0;
 		if (g_fcp.durum == KK_FCP_KILITLI_5V)
 			g_fcp.durum = KK_FCP_KAPALI_5V;
 	}
 
-	/* G183-C / G184-B negatif kilit: DCP degilse veya gadget aktifse mux asla acilmaz */
+	/* G183-C / G186-C.3 negatif kilit: DCP degilse veya gadget aktifse mux asla acilmaz (0 yazma) */
 	if (g_fcp.hizli_sarj_istek && g.vbus_var && !g.dcp_kesin && !g_fcp.fcp_denendi) {
 		g_fcp.fcp_denendi = true;
-		(void)kk_fcp_mux_ayarla(true, false, g_fcp.mux_arm);
+		(void)kk_fcp_mux_ayarla(true, false, true);
 	}
 
-	/* Faz 5a: DCP varken ve istek aciksa bir kez FCP algila; arm varsa hemen tuketilir */
+	/*
+	 * G186-C.1: Ayarlar > Pil anahtari dogrudan calisir (tak-cikar gerekmez).
+	 * DCP + gadget=0 + OTG=0 iken takis basina en cok KK_FCP_DENEME_MAX (2) FCP denemesi;
+	 * 2 denemede de FCP gelmezse 5 V'ta kalinir (neden=fcp-yok).
+	 */
 	if (g_fcp.hizli_sarj_istek && g.vbus_var && g.dcp_kesin &&
-	    !g_fcp.fcp_algilandi && !g_fcp.fcp_denendi && !g_fcp.oturum_kilitli) {
-		g_fcp.fcp_denendi = true;
-		if (arm_e == KK_FCP_ARM_TETIKLE_TUKET) {
-			g_fcp.mux_arm = false;
-			g_fcp.mux_dcp_goruldu = false;
+	    !g_fcp.fcp_algilandi && !g_fcp.oturum_kilitli &&
+	    g_fcp.fcp_deneme_say < KK_FCP_DENEME_MAX) {
+		bool gadget_aktif = kk_fcp_gadget_aktif_mi();
+
+		if (!gadget_aktif) {
+			g_fcp.fcp_deneme_say++;
+			g_fcp.fcp_denendi = (g_fcp.fcp_deneme_say >= KK_FCP_DENEME_MAX);
+			if (g_fcp.mux_arm) {
+				g_fcp.mux_arm = false;
+				g_fcp.mux_dcp_goruldu = false;
+			}
 			mux_bu_tur = true;
-			pr_info("kk_fcp: mux_tek_sefer DCP'de tuketildi -> tek FCP denemesi basliyor\n");
-		}
-		if (!kk_fcp_algila(mux_bu_tur)) {
-			g_fcp.fcp_algilandi = true;
-			g.fcp_algilandi = true;
+			pr_info("kk_fcp: FCP algilama denemesi %u/%u (dogrudan DCP, gadget=0)\n",
+				g_fcp.fcp_deneme_say, KK_FCP_DENEME_MAX);
+			if (!kk_fcp_algila(mux_bu_tur)) {
+				g_fcp.fcp_algilandi = true;
+				g.fcp_algilandi = true;
+				g_fcp.fcp_denendi = true;
+			} else {
+				g_fcp.son_neden = (g_fcp.fcp_deneme_say >= KK_FCP_DENEME_MAX) ?
+						  "fcp-yok" : "fcp-yeniden-dene";
+			}
 		} else {
-			g_fcp.son_neden = "fcp-yok";
+			(void)kk_fcp_mux_ayarla(true, true, true);
 		}
 	}
 
 	kk_fcp_karar(&g, &e);
-	g_fcp.son_neden = e.neden;
+	if (g_fcp.hizli_sarj_istek && g.vbus_var && g.dcp_kesin &&
+	    !g_fcp.fcp_algilandi && g_fcp.fcp_deneme_say >= KK_FCP_DENEME_MAX &&
+	    e.tur == KK_FCP_EYLEM_YOK && !strcmp(e.neden, "kosul-kapali"))
+		g_fcp.son_neden = "fcp-yok";
+	else
+		g_fcp.son_neden = e.neden;
 
 	if (e.tur == KK_FCP_EYLEM_5V_SIFIRLA) {
 		kk_fcp_sifirla_5v_kilitli(e.neden, e.kilitle);
@@ -786,9 +835,10 @@ static void kk_fcp_iz_fn(struct work_struct *w)
 
 	giz_hizli = (g_fcp.durum == KK_FCP_AKTIF_9V || g_fcp.durum == KK_FCP_HAZIRLA_OVP_AKIM);
 	if (giz_hizli) {
-		pr_info("kk_fcp: 9v-iz vbus=%d mV iin=%d mA ichg=%d mA ibat=%d mA vbat=%d mV pil=%d mC chip_ch5=%d mC soc=%d mC therm=%u dpm=%u\n",
+		pr_info("kk_fcp: 9v-iz vbus=%d mV iin=%d mA ichg=%d mA ibat=%d mA vbat=%d mV v_din=%d mV r=%d mOhm ust=%d mV pil=%d mC chip_ch5=%d mC soc=%d mC therm=%u dpm=%u\n",
 			g_fcp.son_vbus_mv, g_fcp.son_iin_ma, g_fcp.son_ichg_ma,
-			g_fcp.son_ibat_ma, g_fcp.son_vbat_mv, g_fcp.son_pil_mc,
+			g_fcp.son_ibat_ma, g_fcp.son_vbat_mv, g_fcp.son_v_dinlenik_mv,
+			g_fcp.r_mohm, g_fcp.son_ust_mv, g_fcp.son_pil_mc,
 			g_fcp.son_chip_mc, g_fcp.son_soc_mc, g_fcp.son_therm, g_fcp.son_dpm);
 	}
 	aktif_kal = g_fcp.hizli_sarj_istek || giz_hizli || g_fcp.mux_arm;
@@ -907,8 +957,13 @@ static ssize_t hizli_sarj_store(struct kobject *k, struct kobj_attribute *a, con
 		else
 			g_fcp.son_neden = "kapali-5v";
 		g_fcp.fcp_denendi = false;
+		g_fcp.fcp_deneme_say = 0;
 	} else {
 		g_fcp.fcp_denendi = false;
+		g_fcp.fcp_deneme_say = 0;
+		g_fcp.oturum_kilitli = false;
+		if (g_fcp.durum == KK_FCP_KILITLI_5V)
+			g_fcp.durum = KK_FCP_KAPALI_5V;
 		if (g_fcp.nabiz_etkin)
 			g_fcp.nabiz_son = jiffies;
 		schedule_delayed_work(&g_fcp.iz, 0);
@@ -1012,15 +1067,18 @@ static ssize_t durum_show(struct kobject *k, struct kobj_attribute *a, char *buf
 	et = kk_fcp_durum_etiket(g_fcp.durum, g_fcp.son_vbus_var, g_fcp.son_dcp, g_fcp.fcp_algilandi);
 	n = sysfs_emit(buf,
 		       "durum=%d etiket=%s istek=%u kilit=%u dcp=%u fcp=%u vbus_var=%u vbus_mv=%d "
-		       "iin_ma=%d ichg_ma=%d ibat_ma=%d vbat_mv=%d pil_mc=%d chip_mc=%d soc_mc=%d "
-		       "therm=%u dpm=%u neden=%s yazma=%u red=%u geri_hata=%u sifirlama=%u nabiz_say=%u "
+		       "iin_ma=%d ichg_ma=%d ibat_ma=%d vbat_mv=%d v_dinlenik_mv=%d r_mohm=%d ust_mv=%d "
+		       "pil_mc=%d chip_mc=%d soc_mc=%d therm=%u dpm=%u neden=%s "
+		       "deneme=%u/%u yazma=%u red=%u geri_hata=%u sifirlama=%u nabiz_say=%u "
 		       "mux_arm=%u mux_acik=%u mux_yazma=%u mux_red=%u gadget_kilit=%u e1=0x%02x\n",
 		       g_fcp.durum, et, g_fcp.hizli_sarj_istek, g_fcp.oturum_kilitli,
 		       g_fcp.son_dcp, g_fcp.fcp_algilandi, g_fcp.son_vbus_var, g_fcp.son_vbus_mv,
 		       g_fcp.son_iin_ma, g_fcp.son_ichg_ma, g_fcp.son_ibat_ma, g_fcp.son_vbat_mv,
+		       g_fcp.son_v_dinlenik_mv, g_fcp.r_mohm, g_fcp.son_ust_mv,
 		       g_fcp.son_pil_mc, g_fcp.son_chip_mc, g_fcp.son_soc_mc,
 		       g_fcp.son_therm, g_fcp.son_dpm,
 		       g_fcp.son_neden ? g_fcp.son_neden : "-",
+		       g_fcp.fcp_deneme_say, KK_FCP_DENEME_MAX,
 		       g_fcp.yazma_say, g_fcp.red_say, g_fcp.geri_hata_say,
 		       g_fcp.sifirlama_say, g_fcp.nabiz_say,
 		       g_fcp.mux_arm ? 1u : 0u, g_fcp.mux_acik ? 1u : 0u,

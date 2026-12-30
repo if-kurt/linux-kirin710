@@ -42,6 +42,7 @@ struct kk_sarj *kk_sarj_baslat(struct device *dev, const struct kk_sarj_arka *a)
 void kk_sarj_durdur(struct kk_sarj *s);
 int kk_sarj_faz4_bayrak(void *ctx);
 void kk_sarj_fcp_bilgi(bool *ust_ulasti, unsigned long *son_tik);
+int kk_sarj_ust_mv(void);
 
 #if IS_ENABLED(CONFIG_KK_SARJ_POLITIKA)
 /* Sigorta: reboot'tan hemen önce CHG_EN=0 dener; en çok zaman_ms bekler, sonra her koşulda döner. */

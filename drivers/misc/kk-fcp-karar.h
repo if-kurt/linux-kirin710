@@ -125,7 +125,11 @@ static inline enum kk_fcp_arm_eylem kk_fcp_mux_arm_karar(bool armed, bool suresi
 #define KK_FCP_PIL_UST_MC	40000	/* 40.0 C */
 #define KK_FCP_CHIP_UST_MC	55000	/* 55.0 C: sarj yongasi sicaklik esigi (G182-A.1) */
 #define KK_FCP_SOC_UST_MC	60000	/* 60.0 C */
-#define KK_FCP_VBAT_UST_MV	4200	/* CV oncesi 5 V'a inis */
+#define KK_FCP_VBAT_UST_MV	4300	/* G186-C.2: yuk altindaki anlik sert sinir (VTERM 4350 altinda) */
+#define KK_FCP_R_VARSAYILAN_MOHM 170	/* G185 canli DEMAX pil+serit olcumu (~162-175 mOhm) */
+#define KK_FCP_R_MIN_MOHM	50
+#define KK_FCP_R_MAX_MOHM	350
+#define KK_FCP_DENEME_MAX	2u	/* G186-C.1: takis basina en cok 2 FCP denemesi */
 #define KK_FCP_VBUS_9V_MIN_MV	8000
 #define KK_FCP_VBUS_9V_MAX_MV	9800
 #define KK_FCP_VBUS_9V_OK_MIN	8500
@@ -133,6 +137,38 @@ static inline enum kk_fcp_arm_eylem kk_fcp_mux_arm_karar(bool armed, bool suresi
 #define KK_FCP_IIN_MAX_MA	2000
 #define KK_FCP_ICHG_MAX_MA	2000
 #define KK_FCP_NABIZ_MAX_MS	20000u	/* 20 sn cekirdek/kullanici nabiz zaman asimi (G182-A.2) */
+
+/*
+ * G186-C.2: Dinlenmis pil gerilimi kestirimi.
+ * ibat_ma: + desarj, - sarj (coul olcum isareti).
+ * Sarj sirasinda ibat_ma < 0 oldugundan v_dinlenik = vbat - |ibat| * R = vbat + ibat * R / 1000.
+ */
+static inline int kk_fcp_dinlenik_mv(int vbat_mv, int ibat_ma, int r_mohm)
+{
+	int r = (r_mohm >= KK_FCP_R_MIN_MOHM && r_mohm <= KK_FCP_R_MAX_MOHM) ?
+		r_mohm : KK_FCP_R_VARSAYILAN_MOHM;
+
+	return vbat_mv + (ibat_ma * r) / 1000;
+}
+
+/*
+ * G186-C.2: Akim adimindan (|dibat| >= 300 mA) canli R (mOhm) tahmini.
+ * Ornek: ibat 0 -> -1391 mA (dibat=-1391), vbat 3955 -> 4180 (dvbat=+225) => R = 225000/1391 = 161 mOhm.
+ */
+static inline int kk_fcp_r_tahmin_guncelle(int r_mevcut, int dvbat_mv, int dibat_ma)
+{
+	int r_base = (r_mevcut >= KK_FCP_R_MIN_MOHM && r_mevcut <= KK_FCP_R_MAX_MOHM) ?
+		     r_mevcut : KK_FCP_R_VARSAYILAN_MOHM;
+	int abs_di = dibat_ma < 0 ? -dibat_ma : dibat_ma;
+	int r_ornek;
+
+	if (abs_di < 300)
+		return r_base;
+	r_ornek = (-dvbat_mv * 1000) / dibat_ma;
+	if (r_ornek < KK_FCP_R_MIN_MOHM || r_ornek > KK_FCP_R_MAX_MOHM)
+		return r_base;
+	return (r_base * 3 + r_ornek) / 4;
+}
 
 /* hi6523 0x60 [6:2] IIN kod tavan degeri: kod 14 = 2000 mA */
 #define KK_FCP_IIN_KOD_MAX	14u
@@ -167,6 +203,9 @@ struct kk_fcp_girdi {
 	int chip_mc;
 	int soc_mc;
 	int vbat_mv;
+	int ibat_ma;		/* G186-C.2: + desarj, - sarj */
+	int r_mohm;		/* G186-C.2: canli R tahmini (0 -> varsayilan 170 mOhm) */
+	int ust_mv;		/* G186-C.2: aktif kip ust OCV siniri (Sunucu 3929 / Mobil 4284; 0 -> atla) */
 	int vbus_mv;		/* 9V aktifken ADC okumasi */
 	int iin_ma;		/* 9V aktifken okunan IIN siniri (<= 2000 mA) */
 	bool ust_sinir_ulasti;	/* sarj politikasi ust banda ulasti */
@@ -380,11 +419,16 @@ static inline void kk_fcp_karar(const struct kk_fcp_girdi *g, struct kk_fcp_eyle
 		e->neden = "sicaklik-disi";
 		return;
 	}
-	if (g->ust_sinir_ulasti || g->vbat_mv >= KK_FCP_VBAT_UST_MV) {
-		e->tur = aktif ? KK_FCP_EYLEM_5V_SIFIRLA : KK_FCP_EYLEM_YOK;
-		e->kilitle = false;
-		e->neden = "ust-sinir-5v";
-		return;
+	{
+		int v_din = kk_fcp_dinlenik_mv(g->vbat_mv, g->ibat_ma, g->r_mohm);
+
+		if (g->ust_sinir_ulasti || (g->ust_mv > 0 && v_din >= g->ust_mv) ||
+		    g->vbat_mv >= KK_FCP_VBAT_UST_MV) {
+			e->tur = aktif ? KK_FCP_EYLEM_5V_SIFIRLA : KK_FCP_EYLEM_YOK;
+			e->kilitle = false;
+			e->neden = "ust-sinir-5v";
+			return;
+		}
 	}
 	if (!g->hizli_sarj_istek || !g->dcp_kesin || !g->fcp_algilandi) {
 		e->tur = aktif ? KK_FCP_EYLEM_5V_SIFIRLA : KK_FCP_EYLEM_YOK;

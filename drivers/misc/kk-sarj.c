@@ -1297,9 +1297,8 @@ void kk_sarj_fcp_bilgi(bool *ust_ulasti, unsigned long *son_tik)
 	}
 	if (ust_ulasti) {
 		mutex_lock(&s->kilit);
+		/* G186-C.2: ust sinir yalniz dinlenik OCV veya BEKLE durumuna gore (yuklu vbat 4300 mV kk-fcp'de) */
 		if (s->ocv_var && s->ocv >= (int)s->ust_mv)
-			u = true;
-		else if (s->vbat >= (int)s->vbat_tavan_mv)
 			u = true;
 		else if (s->d == D_BEKLE)
 			u = true;
@@ -1310,3 +1309,17 @@ void kk_sarj_fcp_bilgi(bool *ust_ulasti, unsigned long *son_tik)
 		*son_tik = READ_ONCE(s->son_tik);
 }
 EXPORT_SYMBOL_GPL(kk_sarj_fcp_bilgi);
+
+int kk_sarj_ust_mv(void)
+{
+	struct kk_sarj *s = READ_ONCE(kk_tek);
+	int ust = 4284;
+
+	if (!s)
+		return ust;
+	mutex_lock(&s->kilit);
+	ust = (int)s->ust_mv;
+	mutex_unlock(&s->kilit);
+	return ust;
+}
+EXPORT_SYMBOL_GPL(kk_sarj_ust_mv);
